@@ -393,11 +393,15 @@
     return post ? pickMatchingVideo([post.item], manifest) : null;
   }
 
-  /* The media object of a photo: one whose size candidates include this photo's file. */
+  /* The media object of a photo: one whose size candidates include this photo's file. A
+     carousel post carries its first photo's sizes as well, so the photo's own item (one without
+     carousel_media) is preferred: otherwise the first photo would be remembered under the post's
+     id. */
   function findImageItem(image) {
     const file = fileOf(image.currentSrc || image.src);
     const matches = ({ item }) => item.image_versions2.candidates.some(candidate => fileOf(candidate.url) === file);
-    return collectMediaItems(image).find(matches)?.item || null;
+    const found = collectMediaItems(image).filter(matches);
+    return (found.find(({ item }) => !item.carousel_media?.length) || found[0])?.item || null;
   }
 
   /* The address of a photo's largest size. The page loads photos at the size they are drawn;
@@ -2631,7 +2635,17 @@
       .map(candidate => ({ element: candidate.element, area: area(candidate.box) }))
       .sort((a, b) => b.area - a.area);
     if (!candidates.length) return null;
-    const largest = candidates.filter(candidate => candidate.area >= candidates[0].area * 0.95);
+    /* In a carousel the items beside the one shown may not count as clipped away (when the frame
+       isn't clipped with overflow), so they would tie with it and the first item would always
+       win. Those the browser actually paints at the middle of their visible part come first. */
+    const painted = candidates.filter(({ element }) => {
+      const box = clippedBox(element);
+      const x = (Math.max(box.left, 0) + Math.min(box.right, innerWidth)) / 2;
+      const y = (Math.max(box.top, 0) + Math.min(box.bottom, innerHeight)) / 2;
+      return x > 0 && x < innerWidth && y > 0 && y < innerHeight && mediaAtPoint(x, y).includes(element);
+    });
+    const pool = painted.length ? painted : candidates;
+    const largest = pool.filter(candidate => candidate.area >= pool[0].area * 0.95);
     return (largest.find(candidate => candidate.element.tagName === "VIDEO") || largest[0]).element;
   }
 
@@ -2752,6 +2766,12 @@
     const pk = item?.pk || String(item?.id || "").split("_")[0];
     return pk ? "m:" + pk : null;
   };
+  /* Whether a photo or video is one item of a carousel: Instagram lays them out as a list. */
+  const inCarousel = media => {
+    const item = media.closest("li");
+    return !!item?.parentElement && [...item.parentElement.children]
+      .filter(child => child.localName === "li" && child.querySelector("img, video")).length > 1;
+  };
   const mediaKeys = new WeakMap();
   function mediaKey(media) {
     if (!media) return null;
@@ -2762,7 +2782,9 @@
     const video = media.tagName === "VIDEO";
     const item = video ? findVideoItem(media) : findImageItem(media);
     let key = keyOfItem(item);
-    if (!key && video) {
+    /* A video whose data isn't found is named by its story or post; not inside a carousel, where
+       the post's id would stand for every item of it at once. */
+    if (!key && video && !inCarousel(media)) {
       const pk = findMediaPk(media);
       if (pk) key = "m:" + pk;
     }
