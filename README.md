@@ -18,6 +18,8 @@ highlights and profile pictures, at the largest size Instagram has.
   scroll; a switch shows only multi-photo posts.
 - **All highlights**: the "All" circle at the start of a profile's highlights opens every
   highlight in a new tab, with its uncropped cover and all its stories.
+- Both tabs work on their own (the profile's tab can be closed, and they can be reloaded) and
+  link back to the profile.
 - **Remembers downloads**: a Download button turns red once that photo or video has been saved
   (stories are remembered for a day, everything else for good).
 - **List of downloads**: choose **Downloads** in Tampermonkey's menu to see everything you

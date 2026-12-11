@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Instagram Downloader
-// @version      1.1
+// @version      1.2
 // @description  Adds download buttons to photos, videos, stories and profile pictures on Instagram.
 // @match        https://www.instagram.com/*
 // @grant        GM_getValue
@@ -34,11 +34,12 @@
  *   Posts        On a profile, a round button beside the Posts tab's icon: opens a tab with
  *                its posts as cards, each holding every photo and video of the post (all photos
  *                of a multi-photo post side by side) at full resolution. More load as the tab is
- *                scrolled; a switch shows only multi-photo posts.
+ *                scrolled, even after the profile's own tab is closed; a switch shows only
+ *                multi-photo posts, and a link leads back to the profile.
  *   Highlights   A circle ("All") first in the row of highlights: opens a tab with every
  *                highlight, named after it, holding its uncropped cover and all its photos and
  *                videos at full resolution, each with open and download buttons (and first
- *                frame for videos).
+ *                frame for videos). Like Posts, it works without the profile's tab.
  *
  * As a bookmarklet, each click turns the toolbars on or off. As a userscript (AUTO_START),
  * they appear on their own when Instagram loads.
@@ -131,11 +132,21 @@
     return db;
   })();
 
+  /* Tells the other Instagram tabs what was downloaded or forgotten, so their buttons change too
+     (a gallery runs on its own, apart from the profile it was opened from). */
+  const otherTabs = typeof BroadcastChannel === "function" ? new BroadcastChannel("instagramDownloader") : null;
+  otherTabs?.addEventListener("message", ({ data }) => {
+    if (data.forgotten) downloaded.delete(data.key);
+    else downloaded.set(data.key, data.until);
+    repaintAll();
+  });
+
   /* details (optional): what was downloaded, for the list of downloads; see rememberDetails. */
   function markDownloaded(key, story, details) {
     if (!key) return;
     const until = story ? Date.now() + DAY : null;
     downloaded.set(key, until);
+    otherTabs?.postMessage({ key, until });
     if (gm) {
       GM_setValue("d:" + key, until);
       if (details) rememberDetails(key, details);
@@ -149,6 +160,7 @@
   /* Forgets a download: its button is no longer red, and it leaves the list of downloads. */
   function forgetDownload(key) {
     downloaded.delete(key);
+    otherTabs?.postMessage({ key, forgotten: true });
     if (gm) {
       GM_deleteValue("d:" + key);
       GM_deleteValue("i:" + key);
@@ -336,7 +348,7 @@
 
   /* Instagram media objects (those with image_versions2) in the React props above an element,
      nearest first, with the component level they were found at. */
-  function collectMediaItems(element, maxLevels = 40) {
+  function collectMediaItems(element, maxLevels = 40, includeCarousels = false) {
     const skippedKeys = new Set(["_owner", "return", "child", "sibling", "stateNode", "alternate"]);
     const found = [];
     const seen = new Set();
@@ -345,7 +357,9 @@
       if (!value || typeof value !== "object" || depth > 5 || seen.has(value) || seen.size > 8000) return;
       if (value instanceof Node) return;
       seen.add(value);
-      if (value.image_versions2?.candidates?.length) found.push({ item: value, level });
+      if (value.image_versions2?.candidates?.length || (includeCarousels && Array.isArray(value.carousel_media))) {
+        found.push({ item: value, level });
+      }
       for (const key in value) {
         if (skippedKeys.has(key)) continue;
         try {
@@ -509,13 +523,17 @@
 
   /* The media info endpoint used by Instagram's own web app. It works with the signed-in session
      and includes the video file with audio. */
+  function fetchMediaInfo(pk) {
+    return fetch("/api/v1/media/" + pk + "/info/", { credentials: "include", headers: { "X-IG-App-ID": APP_ID } })
+      .then(response => response.ok ? response.json() : null)
+      .then(data => data?.items || [])
+      .catch(() => []);
+  }
+
   function fetchItemInfo(video, manifest) {
     const pk = findMediaPk(video);
     if (!pk) return Promise.resolve(null);
-    return fetch("/api/v1/media/" + pk + "/info/", { credentials: "include", headers: { "X-IG-App-ID": APP_ID } })
-      .then(response => response.ok ? response.json() : null)
-      .then(data => pickMatchingVideo(data?.items || [], manifest))
-      .catch(() => null);
+    return fetchMediaInfo(pk).then(items => pickMatchingVideo(items, manifest));
   }
 
   /* For story videos, the address is in the React data of the outermost <section> around it. */
@@ -885,8 +903,21 @@
     "@keyframes spin{to{transform:rotate(360deg)}}",
   ].join("");
 
+  const CAROUSEL_MENU_CSS = [
+    ".carousel-download{position:relative;display:flex}",
+    ".carousel-menu{position:absolute;right:0;bottom:100%;width:max-content;max-width:calc(100vw - 16px);",
+    "padding-bottom:5px;transform:translateX(var(--menu-shift,0px));z-index:1;pointer-events:auto}",
+    ".carousel-menu[data-below]{bottom:auto;top:100%;padding:5px 0 0}",
+    ".carousel-options{display:grid;padding:3px;background:#262626;color:#fff;border-radius:8px;",
+    "box-shadow:0 3px 12px rgba(0,0,0,.3);font:600 13px/1.3 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif}",
+    ".carousel-options button{display:block;width:auto;height:auto;padding:7px 10px;border-radius:5px;text-align:left}",
+    ".carousel-options button[hidden]{display:none}",
+    ".carousel-options button:hover{opacity:1;background:rgba(255,255,255,.15)}",
+    ".carousel-options button:disabled{opacity:.6;cursor:wait}",
+  ].join("");
+
   /* Buttons placed among Instagram's own (next to Save): no background, same size and colour. */
-  const ACTION_CSS = BUTTON_CSS + [
+  const ACTION_CSS = BUTTON_CSS + CAROUSEL_MENU_CSS + [
     ":host{all:initial;display:flex;align-items:center}",
     ".bar{display:flex;align-items:center;gap:var(--gap)}",
     ".bar.column{flex-direction:column}",
@@ -898,7 +929,7 @@
 
   /* Floating bar over media that has no action row: profile grid, comments, stories, profile
      pictures, and the opened tab. */
-  const PILL_CSS = BUTTON_CSS + [
+  const PILL_CSS = BUTTON_CSS + CAROUSEL_MENU_CSS + [
     ":host{all:initial}",
     ".bar{position:absolute;display:flex;gap:2px;padding:3px;border-radius:999px;pointer-events:auto;color:#fff;",
     "background:rgba(22,22,22,.55);-webkit-backdrop-filter:blur(14px) saturate(1.6);backdrop-filter:blur(14px) saturate(1.6);",
@@ -910,7 +941,7 @@
     /* Bars over tiles, messages and the profile picture show only while the pointer is over the
        media (data-hover, set by startButtons) or a button has keyboard focus. */
     ":host([data-hover-only]) .bar{opacity:0;pointer-events:none;transition:opacity .15s}",
-    ":host([data-hover-only][data-hover]) .bar,:host([data-hover-only]) .bar:has(:focus-visible){opacity:1;pointer-events:auto}",
+    ":host([data-hover-only][data-hover]) .bar,:host([data-hover-only]) .bar:has(:focus-visible,.carousel-menu:not([hidden])){opacity:1;pointer-events:auto}",
     ".bar.story{right:10px;top:50%;transform:translateY(-50%)}",
     ".bar.avatar-left{left:var(--dx,0px);bottom:var(--db,0px)}",
     ".bar.avatar-right{right:var(--dr,0px);bottom:var(--db,0px)}",
@@ -1032,20 +1063,26 @@
 
   /* ---------- Opening in a tab ---------- */
 
+  const POPUPS_BLOCKED = "Allow pop-ups for instagram.com to open media in a new tab.";
+
   /* Opened at once, before any waiting, so popup blockers allow it; filled in later. A tab can be
      opened from another tab of ours (from) as well. */
   function openLoadingTab(from = window) {
     const tab = from.open("about:blank", "_blank");
     if (!tab) {
-      from.alert("Allow pop-ups for instagram.com to open media in a new tab.");
+      from.alert(POPUPS_BLOCKED);
       return null;
     }
+    showLoading(tab);
+    return tab;
+  }
+
+  function showLoading(tab) {
     tab.document.title = "Loading…";
     tab.document.body.style.cssText =
       "margin:0;min-height:100vh;background:#111;color:#888;font:14px -apple-system,sans-serif;" +
       "display:flex;align-items:center;justify-content:center";
     tab.document.body.textContent = "Loading…";
-    return tab;
   }
 
   /* Runs the handler when a plain letter key is pressed (no Command, Ctrl or Alt). */
@@ -1365,6 +1402,65 @@
     const blob = await fetchBlob(largestImageUrl(media, item));
     const base = await fileBase(findUsername(media, item), item);
     saveBlob(window, blob, base + " " + stamp + "." + extensionOf(blob.type));
+  }
+
+  const activeCarouselDownloads = new Set();
+
+  async function downloadCarousel({ code, pk, post }, onProgress) {
+    if (activeCarouselDownloads.has(code)) return;
+    activeCarouselDownloads.add(code);
+    const isComplete = candidate => candidate?.carousel_media?.length > 1 &&
+      candidate.carousel_media.length >= (candidate.carousel_media_count || 0);
+    const isVideo = item => item.media_type === 2 || !!(item.video_versions?.length || item.video_dash_manifest);
+    try {
+      if (!isComplete(post) || post.carousel_media.some(item =>
+        isVideo(item) ? !item.video_versions?.length : !item.image_versions2?.candidates?.length)) {
+        const fetched = (await fetchMediaInfo(pk)).find(item => item.code === code || keyOfItem(item) === "m:" + pk);
+        if (isComplete(fetched)) post = fetched;
+      }
+      if (!isComplete(post)) throw new Error("Couldn't load all the slides of this post.");
+      const items = post.carousel_media;
+      const user = post.user || post.owner;
+      const owner = user?.username || "";
+      const stamp = post.taken_at ? fileStamp(new Date(post.taken_at * 1000)) : code;
+      const base = [owner, stamp].filter(Boolean).join(" ");
+      const link = "https://www.instagram.com/p/" + code + "/";
+      let failed = 0;
+      onProgress(0, items.length);
+      for (const [index, item] of items.entries()) {
+        const name = base + " " + String(index + 1).padStart(2, "0");
+        const media = storyMedia(item);
+        const video = isVideo(item);
+        try {
+          if (video) {
+            const manifest = item.video_dash_manifest;
+            const url = media.video || (manifest && bestDashUrl(manifest));
+            if (!url) throw new Error("Couldn't find the video's address.");
+            const file = await fetchVideoFile(url, !media.video && dashAudioUrl(manifest));
+            saveBlob(window, file.video, name + ".mp4");
+            if (file.audio) saveBlob(window, file.audio, name + " audio.m4a");
+          } else {
+            if (!media.image) throw new Error("Couldn't find the photo's address.");
+            const blob = await fetchBlob(media.image);
+            saveBlob(window, blob, name + "." + extensionOf(blob.type));
+          }
+          markDownloaded(media.key || (!video && "f:" + fileOf(media.image)), false, {
+            owner, name: user?.full_name || "", text: (post.caption?.text || "").trim(), link,
+            kind: (video ? "Video " : "Photo ") + (index + 1) + "/" + items.length, picture: media.image,
+          });
+        } catch (error) {
+          failed++;
+          console.warn("[Instagram Downloader] Couldn't download slide " + (index + 1), error);
+        }
+        onProgress(index + 1, items.length);
+        if (index + 1 < items.length) await waitIn(window, 400);
+      }
+      repaintAll();
+      toast(failed ? failed + " of " + items.length + " slides couldn't be downloaded." :
+        items.length + " slides sent to the browser for download.");
+    } finally {
+      activeCarouselDownloads.delete(code);
+    }
   }
 
   /* The cover of a video shown as a preview (a tile linking to its post, such as Explore's
@@ -1833,6 +1929,8 @@
     "body{margin:0;background:#111;color:#ddd;font:14px -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}",
     "main{max-width:1600px;margin:0 auto;padding:28px 28px 80px}",
     "h1{margin:0 0 4px;font-size:22px;font-weight:600;color:#fff}",
+    "h1 a{margin-left:12px;font-size:14px;color:#8ab4f8;text-decoration:none;white-space:nowrap}",
+    "h1 a:hover{text-decoration:underline}",
     ".status{color:#888;margin-bottom:24px}",
     "section{margin:0 0 40px}",
     ".head{display:flex;align-items:center;gap:14px;margin:0 0 12px;position:sticky;top:0;z-index:2;padding:10px 0;background:#111}",
@@ -1966,10 +2064,35 @@
 
   /* ---------- Gallery tabs: shared parts ---------- */
 
-  /* Turns a loading tab into an empty gallery page with a heading and a status line. */
-  function galleryPage(tab, title, heading) {
+  /* The userscript opens a gallery at an address of its own and runs in that tab (see
+     galleryOfPage), so it keeps loading after the profile's tab is closed or moves on, and can be
+     reloaded or bookmarked. A bookmarklet isn't there in a new tab, so it fills an empty tab from
+     this one. The address is robots.txt because it is on Instagram's own site, which the
+     gallery's requests need, but doesn't start Instagram's app. */
+  const GALLERY_PAGE = "/robots.txt#instagram-downloader/";
+  function openGalleryPage(kind, username) {
+    if (!window.open(GALLERY_PAGE + kind + "/" + username, "_blank")) alert(POPUPS_BLOCKED);
+  }
+
+  /* The gallery this tab's address asks for: { kind: "posts" or "highlights", username }, or null. */
+  function galleryOfPage() {
+    const [, kind, username] = (location.pathname + location.hash)
+      .match(/^\/robots\.txt#instagram-downloader\/(posts|highlights)\/([A-Za-z0-9._]+)$/) || [];
+    return kind ? { kind, username } : null;
+  }
+
+  function showGalleryOfPage({ kind, username }) {
+    showLoading(window);
+    const shown = kind === "posts" ? showAllPosts(window, username)
+      : showAllHighlights(window, username, savedCircles(username));
+    shown.catch(error => reportInTab(window, error, "Couldn't load the " + kind + "."));
+  }
+
+  /* Turns a loading tab into an empty gallery page with a heading (whose content it is, base, then
+     what it holds), a link to the profile and a status line. */
+  function galleryPage(tab, username, base, what) {
     const doc = tab.document;
-    doc.title = title;
+    doc.title = username + " · " + what;
     doc.body.removeAttribute("style");
     doc.body.textContent = "";
     const style = doc.createElement("style");
@@ -1977,7 +2100,14 @@
     doc.head.append(style);
     const main = doc.createElement("main");
     const h1 = doc.createElement("h1");
-    h1.textContent = heading;
+    h1.textContent = base + " · " + what;
+    const profile = doc.createElement("a");
+    profile.href = "https://www.instagram.com/" + username + "/";
+    profile.target = "_blank";
+    profile.rel = "noopener";
+    profile.title = "Open the profile on Instagram";
+    profile.textContent = "Profile ↗";
+    h1.append(profile);
     const status = doc.createElement("div");
     status.className = "status";
     main.append(h1, status);
@@ -2047,22 +2177,22 @@
      holding its cover (uncropped) and all its photos and videos at full resolution. Highlights
      are loaded a few at a time, in order, so Instagram isn't flooded with requests. */
   function openAllHighlights(tray) {
-    const links = highlightLinksIn(tray);
+    const username = profileOfPage();
+    if (!username) return;
+    const circles = highlightCircles(tray);
+    if (AUTO_START) {
+      saveCircles(username, circles);
+      openGalleryPage("highlights", username);
+      return;
+    }
     const tab = openLoadingTab();
     if (!tab) return;
-    const username = profileOfPage() || "instagram";
-    showAllHighlights(tab, username, links).catch(error => reportInTab(tab, error, "Couldn't load the highlights."));
+    showAllHighlights(tab, username, circles).catch(error => reportInTab(tab, error, "Couldn't load the highlights."));
   }
 
-  async function showAllHighlights(tab, username, links) {
-    const base = await fileBase(username, null);
-    if (tab.closed) return;
-    const { doc, main, status } = galleryPage(tab, username + " · Highlights", base + " · Highlights");
-    status.textContent = "Loading the list of highlights…";
-
-    /* The highlights Instagram lists, then any circle on the page it didn't list; only the
-       circles on the page if it doesn't answer. */
-    const shown = links.map(link => {
+  /* The highlights whose circles are on the page: id, title and picture. */
+  function highlightCircles(tray) {
+    return highlightLinksIn(tray).map(link => {
       const circle = link.querySelector("img");
       return {
         id: highlightIdOf(link),
@@ -2070,6 +2200,35 @@
         picture: circle ? largestImageUrl(circle, null) || circle.currentSrc || circle.src : null,
       };
     }).filter(reel => reel.id);
+  }
+
+  /* The circles are handed to the gallery's own tab in sessionStorage, which a tab opened from
+     this one starts with a copy of. Without them the gallery relies on Instagram's list alone. */
+  const CIRCLES = "instagramDownloader.highlights.";
+  function saveCircles(username, circles) {
+    try {
+      sessionStorage.setItem(CIRCLES + username, JSON.stringify(circles));
+    } catch (error) {
+      console.warn("[Instagram Downloader] couldn't hand over the highlights shown", error);
+    }
+  }
+  function savedCircles(username) {
+    try {
+      return JSON.parse(sessionStorage.getItem(CIRCLES + username)) || [];
+    } catch (error) {
+      return [];
+    }
+  }
+
+  /* shown: the highlights whose circles were on the profile (highlightCircles). */
+  async function showAllHighlights(tab, username, shown) {
+    const base = await fileBase(username, null);
+    if (tab.closed) return;
+    const { doc, main, status } = galleryPage(tab, username, base, "Highlights");
+    status.textContent = "Loading the list of highlights…";
+
+    /* The highlights Instagram lists, then any circle on the page it didn't list; only the
+       circles on the page if it doesn't answer. */
     const listed = await fetchHighlightList(username).catch(() => null);
     if (tab.closed) return;
     const reels = listed?.length ? [...listed, ...shown.filter(reel => !listed.some(item => item.id === reel.id))] : shown;
@@ -2184,6 +2343,10 @@
   function openAllPosts() {
     const username = profileOfPage();
     if (!username) return;
+    if (AUTO_START) {
+      openGalleryPage("posts", username);
+      return;
+    }
     const tab = openLoadingTab();
     if (!tab) return;
     showAllPosts(tab, username).catch(error => reportInTab(tab, error, "Couldn't load the posts."));
@@ -2192,7 +2355,7 @@
   async function showAllPosts(tab, username) {
     const base = await fileBase(username, null);
     if (tab.closed) return;
-    const { doc, main, status } = galleryPage(tab, username + " · Posts", base + " · Posts");
+    const { doc, main, status } = galleryPage(tab, username, base, "Posts");
 
     const filter = doc.createElement("label");
     filter.className = "filter";
@@ -2668,6 +2831,9 @@
         },
       }],
     ]]]);
+    if (bar.layout !== "column") {
+      addCarouselMenu(host, host.shadowRoot.querySelector(".bar").lastElementChild, () => mainMediaOf(bar.container));
+    }
     isolateEvents(host);
     return host;
   }
@@ -2732,12 +2898,18 @@
       if (!kind) continue;
       /* Media cut off by a scrolling area (a message list) has no element matching its visible
          part; its bar is attached to the media itself and shown, on hover, in its visible part. */
-      const anchor = coverAnchorOf(element) || (kind === "post" && onScreen && canHover ? element : null);
+      const frame = kind === "post" ? carouselFrameOf(element) : null;
+      const anchor = frame || coverAnchorOf(element) || (kind === "post" && onScreen && canHover ? element : null);
       if (!anchor) continue;
       /* Stories are already the topmost layer, and their tap areas for moving between stories
          lie over the media, so they aren't checked for covering. */
       if (story || !onScreen || isUncovered(anchor, ...centreOf(visibleRect(anchor) || element.getBoundingClientRect()))) {
-        targets.push({ element, kind, anchor });
+        /* While a carousel slides, the outgoing and incoming slides share its frame: only the
+           one showing more of itself gets the bar. */
+        const shared = kind === "post" ? targets.findIndex(other => other.anchor === anchor) : -1;
+        const target = { element, kind, anchor, slides: !!frame };
+        if (shared < 0) targets.push(target);
+        else if (shownArea(element) > shownArea(targets[shared].element)) targets[shared] = target;
       }
     }
     /* Reel tiles: the link itself, whether its cover is a background picture (a profile's Reels
@@ -2772,6 +2944,128 @@
     return !!item?.parentElement && [...item.parentElement.children]
       .filter(child => child.localName === "li" && child.querySelector("img, video")).length > 1;
   };
+
+  function carouselOf(media) {
+    if (!media?.isConnected) return null;
+    const code = postCodeOf(media);
+    if (!code) return null;
+    const pk = shortcodeToPk(code);
+    const post = collectMediaItems(media, 40, true).find(({ item }) =>
+      (item.carousel_media?.length > 1 || item.carousel_media_count > 1) &&
+      (item.code === code || keyOfItem(item) === "m:" + pk))?.item;
+    return post || inCarousel(media) ? { code, pk, post } : null;
+  }
+
+  let closeOpenCarouselMenu;
+
+  function addCarouselMenu(host, download, getMedia) {
+    const control = document.createElement("div");
+    control.className = "carousel-download";
+    const menu = document.createElement("div");
+    menu.className = "carousel-menu";
+    menu.id = "carousel-download-options";
+    menu.hidden = true;
+    const options = document.createElement("div");
+    options.className = "carousel-options";
+    const single = document.createElement("button");
+    single.type = "button";
+    single.textContent = "Download this slide";
+    const all = document.createElement("button");
+    all.type = "button";
+    options.append(single, all);
+    menu.append(options);
+    download.before(control);
+    control.append(download, menu);
+
+    let hoverTimer;
+    let touch = false;
+    let openedCode;
+    const close = () => {
+      clearTimeout(hoverTimer);
+      if (menu.hidden) return;
+      menu.hidden = true;
+      download.setAttribute("aria-expanded", "false");
+      document.removeEventListener("pointerdown", outside, true);
+      if (closeOpenCarouselMenu === close) closeOpenCarouselMenu = null;
+    };
+    const outside = event => {
+      if (!event.composedPath().includes(control)) close();
+    };
+    const open = (carousel, withSingle = false) => {
+      if (!carousel || !host.isConnected) return false;
+      if (closeOpenCarouselMenu !== close) closeOpenCarouselMenu?.();
+      closeOpenCarouselMenu = close;
+      openedCode = carousel.code;
+      const count = carousel.post?.carousel_media_count || carousel.post?.carousel_media?.length;
+      single.hidden = !withSingle;
+      if (!all.disabled) all.textContent = count > 1 ? "Download all (" + count + ")" : "Download all";
+      menu.hidden = false;
+      menu.removeAttribute("data-below");
+      menu.style.removeProperty("--menu-shift");
+      const rect = menu.getBoundingClientRect();
+      menu.toggleAttribute("data-below", rect.top < 8);
+      const shift = Math.max(8 - rect.left, 0) - Math.max(rect.right - innerWidth + 8, 0);
+      menu.style.setProperty("--menu-shift", shift + "px");
+      download.setAttribute("aria-controls", menu.id);
+      download.setAttribute("aria-expanded", "true");
+      document.addEventListener("pointerdown", outside, true);
+      return true;
+    };
+
+    control.addEventListener("pointerenter", event => {
+      if (event.pointerType !== "touch") hoverTimer = setTimeout(() => open(carouselOf(getMedia())), 450);
+    });
+    control.addEventListener("pointerleave", () => {
+      clearTimeout(hoverTimer);
+      if (!control.matches(":focus-within:has(:focus-visible)")) close();
+    });
+    download.addEventListener("focus", () => {
+      if (download.matches(":focus-visible")) open(carouselOf(getMedia()));
+    });
+    control.addEventListener("focusout", event => {
+      if (!control.contains(event.relatedTarget) && !control.matches(":hover")) close();
+    });
+    control.addEventListener("keydown", event => {
+      if (event.key === "Escape" && !menu.hidden) {
+        event.stopPropagation();
+        download.focus();
+        close();
+      }
+    });
+    download.addEventListener("pointerdown", event => { touch = event.pointerType === "touch"; });
+    download.addEventListener("click", event => {
+      const wasTouch = touch || event.pointerType === "touch";
+      touch = false;
+      if (wasTouch && open(carouselOf(getMedia()), true)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      } else {
+        close();
+      }
+    }, true);
+    single.addEventListener("click", () => download.click());
+    all.addEventListener("click", async () => {
+      const carousel = carouselOf(getMedia());
+      if (!carousel || carousel.code !== openedCode || activeCarouselDownloads.has(carousel.code)) {
+        close();
+        return;
+      }
+      const label = all.textContent;
+      all.disabled = true;
+      all.textContent = "Loading slides…";
+      try {
+        await downloadCarousel(carousel, (attempted, total) => { all.textContent = "Downloading " + attempted + "/" + total + "…"; });
+      } catch (error) {
+        toast(error.message || "Couldn't download this carousel.");
+      } finally {
+        all.disabled = false;
+        all.textContent = label;
+      }
+    });
+    host.closeCarouselMenu = close;
+    return control;
+  }
+
   const mediaKeys = new WeakMap();
   function mediaKey(media) {
     if (!media) return null;
@@ -2871,11 +3165,13 @@
         : [[kind.startsWith("story") ? "story column" : "post", mediaButtons(media, kind)]];
     const host = makeHost(window, PILL_CSS, bars);
     isolateEvents(host);
+    const bar = host.shadowRoot.querySelector(".bar");
+    const download = bar.lastElementChild;
+    const control = kind === "post" ? addCarouselMenu(host, download, () => media) : null;
     /* An image that turns out to be a video's cover (a preview, such as a story or Reel shared in
        messages) gets video buttons: first frame for a story, cover for a Reel. */
     if (kind === "post" && media.tagName === "IMG") {
       imageVideoSource(media).then(source => {
-        const bar = host.shadowRoot.querySelector(".bar");
         if (!source || !bar || bar.dataset.video) return;
         bar.dataset.video = "true";
         /* A shared Reel's data doesn't always say "clips", so anything that isn't plainly a story
@@ -2885,13 +3181,13 @@
         const isStory = !media.closest(REEL_TILE) && item.product_type !== "clips" &&
           (!!media.closest('a[href*="/stories/"]') || item.product_type === "story" || !!item.expiring_at);
         if (isStory) {
-          bar.insertBefore(makeButton(window, "frame", "Download first frame as a photo", () => downloadImageVideoFrame(media)), bar.lastElementChild);
+          bar.insertBefore(makeButton(window, "frame", "Download first frame as a photo", () => downloadImageVideoFrame(media)), control);
         }
         if (source.cover && !isStory) {
-          bar.insertBefore(makeButton(window, "cover", "Download cover", () => downloadImageVideoCover(media)), bar.lastElementChild);
+          bar.insertBefore(makeButton(window, "cover", "Download cover", () => downloadImageVideoCover(media)), control);
         }
-        bar.lastElementChild.title = "Download video";
-        bar.lastElementChild.setAttribute("aria-label", "Download video");
+        download.title = "Download video";
+        download.setAttribute("aria-label", "Download video");
       });
     }
     return host;
@@ -3002,6 +3298,26 @@
      otherwise the media itself. Null for media that is only partly shown by a frame with nothing
      matching its visible part: a carousel photo halfway through sliding in. A bar attached to the
      photo itself would then sit outside the post. */
+  const shownArea = element => {
+    const box = clippedBox(element);
+    return box ? (box.right - box.left) * (box.bottom - box.top) : 0;
+  };
+
+  /* A carousel's frame: the nearest ancestor of its list that clips the slides (it scrolls
+     sideways), if it is about one slide wide. The slides move inside it while it stays put, so
+     a bar attached to it doesn't slide out of the post with the outgoing slide. */
+  function carouselFrameOf(media) {
+    if (!inCarousel(media)) return null;
+    const slide = media.closest("li");
+    const width = slide.getBoundingClientRect().width;
+    for (let node = slide.parentElement, level = 0; node && node !== document.body && level < 5; node = node.parentElement, level++) {
+      if (getComputedStyle(node).overflowX === "visible") continue;
+      const frame = node.getBoundingClientRect();
+      return frame.height > 0 && Math.abs(frame.width - width) <= 2 ? node : null;
+    }
+    return null;
+  }
+
   function coverAnchorOf(media) {
     const rect = media.getBoundingClientRect();
     const box = clippedBox(media) || rect;
@@ -3223,6 +3539,8 @@
           if (anchor) mainAnchors.add(anchor);
           const frame = slideFrameOf(main);
           if (frame) mainAnchors.add(frame);
+          const carousel = carouselFrameOf(main);
+          if (carousel) mainAnchors.add(carousel);
         }
         /* Rows just off screen get their buttons in advance; rows on screen only when nothing
            (a post window) covers them. */
@@ -3236,7 +3554,8 @@
       /* Nothing in a post's main media box gets a floating bar: not the photo or video, nor a
          video's cover image, which can be told apart from the video differently. */
       const isMainMedia = target => [...mainAnchors].some(anchor => anchor === target.anchor || anchor.contains(target.element));
-      const floats = findFloatingTargets(hoveredHighlight).filter(target => !(target.kind === "post" && isMainMedia(target)));
+      const targets = findFloatingTargets(hoveredHighlight);
+      const floats = targets.filter(target => !(target.kind === "post" && isMainMedia(target)));
 
       const current = new Set();
       for (const { bar, anchor, size, gap, color } of actions) {
@@ -3252,23 +3571,30 @@
           ";color:" + color + ";--size:" + size + "px;--gap:" + gap + "px");
       }
       const now = performance.now();
-      for (const { element, kind, anchor, link } of floats) {
+      for (const { element, kind, anchor, link, slides } of floats) {
         /* A story's buttons go beside its controls; a story without them gets a floating bar. */
         const spot = kind.startsWith("story") ? storySpot(element, kind, now) : null;
         if (spot === undefined) continue;
-        current.add(element);
+        /* A carousel has one bar, kept by its frame: when the slide changes, the bar is rebuilt
+           for the new slide in place, still shown if the pointer is over it, so it doesn't blink. */
+        const key = slides ? anchor : element;
+        current.add(key);
         const hostKind = spot ? kind + " header" : kind;
-        let entry = entries.get(element);
-        if (!entry || entry.kind !== hostKind) {
+        let entry = entries.get(key);
+        if (!entry || entry.kind !== hostKind || entry.media !== element) {
+          const hovered = !!entry?.host.hasAttribute("data-hover");
+          entry?.host.closeCarouselMenu?.();
           entry?.host.remove();
-          entry = { kind: hostKind, host: spot ? buildStoryHeaderHost(element, kind) : buildFloatingHost(element, kind, link), style: null };
-          /* Grid tiles, media in messages and elsewhere, and the profile picture: on hover. */
-          if (!spot && HOVER_KINDS.includes(kind) && canHover) {
-            entry.hoverOnly = true;
-            entry.host.toggleAttribute("data-hover-only", true);
-          }
-          entries.set(element, entry);
+          entry = { kind: hostKind, media: element, host: spot ? buildStoryHeaderHost(element, kind) : buildFloatingHost(element, kind, link), style: null };
+          if (hovered) entry.host.setAttribute("data-hover", "");
+          entries.set(key, entry);
           layer.append(entry.host);
+        }
+        /* Grid tiles, media in messages and the profile picture: on hover. */
+        const hoverOnly = !spot && canHover && HOVER_KINDS.includes(kind);
+        if (entry.hoverOnly !== hoverOnly) {
+          entry.hoverOnly = hoverOnly;
+          entry.host.toggleAttribute("data-hover-only", hoverOnly);
         }
         if (spot) {
           show(entry, spot.control, spot.placement, spot.placement === "below" ? 8 : spot.gap,
@@ -3373,10 +3699,12 @@
 
       for (const [key, entry] of entries) {
         if (!key.isConnected || (entry.restore && !current.has(key))) {
+          entry.host.closeCarouselMenu?.();
           if (entry.restore) entry.restore();
           else entry.host.remove();
           entries.delete(key);
         } else if (!current.has(key) && entry.style) {
+          entry.host.closeCarouselMenu?.();
           entry.host.style.display = "none";
           entry.style = null;
         }
@@ -3544,6 +3872,7 @@
         removeEventListener("scroll", hoverSoon, true);
         removeEventListener("scroll", onScrollForHighlight, true);
         clearTimeout(scrollEnd);
+        closeOpenCarouselMenu?.();
         layer.remove();
         for (const entry of entries.values()) entry.restore ? entry.restore() : entry.host.remove();
         for (const node of document.querySelectorAll("[style*='--instagram-downloader-']")) node.style.removeProperty("anchor-name");
@@ -3554,6 +3883,7 @@
   function toast(message) {
     const note = document.createElement("div");
     note.textContent = message;
+    note.setAttribute("role", "status");
     note.style.cssText =
       "position:fixed;left:50%;bottom:32px;transform:translateX(-50%);z-index:2147483647;padding:10px 16px;" +
       "border-radius:999px;background:rgba(22,22,22,.85);color:#fff;font:14px -apple-system,sans-serif;pointer-events:none";
@@ -3870,6 +4200,11 @@
     if (typeof GM_registerMenuCommand === "function" && !window.__instagramDownloaderMenu) {
       window.__instagramDownloaderMenu = true;
       GM_registerMenuCommand("Downloads", () => openDownloads(DOWNLOADS_SITE));
+    }
+    const gallery = galleryOfPage();
+    if (gallery) {
+      showGalleryOfPage(gallery);
+      return;
     }
     window.__instagramDownloader = startButtons();
     if (!AUTO_START) toast("Instagram Downloader is on. Click the bookmarklet again to turn it off.");
