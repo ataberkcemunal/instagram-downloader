@@ -5010,23 +5010,84 @@
     },
 
     async deleteSnapshot(profileId, snapId) {
+      return await ftStore.deleteSnapshots(profileId, [snapId]);
+    },
+
+    async deleteSnapshots(profileId, snapIds) {
       const profiles = await ftStore.getProfiles();
       const profile = profiles[profileId];
-      if (!profile) return;
-      await ftKvDelete(FT_PREFIX + "snap:" + profileId + ":" + snapId);
-      profile.snapshotIds = (profile.snapshotIds || []).filter(id => id !== snapId);
+      if (!profile) return { deletedCount: 0, remainingCount: 0 };
+      const removeSet = new Set((snapIds || []).map(String));
+      if (!removeSet.size) return { deletedCount: 0, remainingCount: (profile.snapshotIds || []).length };
+      let deletedCount = 0;
+      for (const sid of profile.snapshotIds || []) {
+        if (removeSet.has(sid)) {
+          await ftKvDelete(FT_PREFIX + "snap:" + profileId + ":" + sid);
+          deletedCount++;
+        }
+      }
+      const remainingIds = (profile.snapshotIds || []).filter(id => !removeSet.has(id));
       const remaining = [];
-      for (const id of profile.snapshotIds) {
+      for (const id of remainingIds) {
         const snap = await ftStore.getSnapshot(profileId, id);
         if (snap) remaining.push(snap);
       }
       remaining.sort((a, b) => a.at - b.at);
+      if (!remaining.length) {
+        await ftKvDelete(FT_PREFIX + "users:" + profileId);
+      }
       profile.snapshotIds = remaining.map(item => item.id);
       profile.lastSummary = ftSummarizeSnapshots(remaining);
       profile.updatedAt = remaining.length ? remaining[remaining.length - 1].at : profile.updatedAt;
       profiles[profileId] = profile;
       await ftStore.saveProfiles(profiles);
       ftChannel?.postMessage({ type: "updated", profileId });
+      return { deletedCount, remainingCount: remaining.length };
+    },
+
+    async pruneOldSnapshots(profileId, { keepLast = null, olderThanMs = null, beforeAt = null, now = Date.now() } = {}) {
+      const snaps = await ftStore.getAllSnapshots(profileId);
+      if (!snaps.length) return { deletedCount: 0, remainingCount: 0 };
+      let toDelete = [];
+      if (keepLast === 0) {
+        toDelete = snaps.map(s => s.id);
+      } else if (typeof keepLast === "number" && keepLast > 0) {
+        if (snaps.length > keepLast) toDelete = snaps.slice(0, snaps.length - keepLast).map(s => s.id);
+      } else if (typeof beforeAt === "number") {
+        toDelete = snaps.filter(s => s.at < beforeAt).map(s => s.id);
+      } else if (typeof olderThanMs === "number" && olderThanMs > 0) {
+        const cutoff = now - olderThanMs;
+        const latestId = snaps[snaps.length - 1].id;
+        toDelete = snaps.filter(s => s.id !== latestId && s.at < cutoff).map(s => s.id);
+      }
+      if (!toDelete.length) return { deletedCount: 0, remainingCount: snaps.length };
+      return await ftStore.deleteSnapshots(profileId, toDelete);
+    },
+
+    async pruneAllProfiles(options) {
+      const profiles = await ftStore.getProfiles();
+      let deletedCount = 0;
+      let profilesAffected = 0;
+      for (const profile of Object.values(profiles)) {
+        const res = await ftStore.pruneOldSnapshots(profile.id, options);
+        if (res.deletedCount > 0) {
+          deletedCount += res.deletedCount;
+          profilesAffected++;
+        }
+      }
+      return { deletedCount, profilesAffected };
+    },
+
+    async clearAllData() {
+      const profiles = await ftStore.getProfiles();
+      for (const profile of Object.values(profiles)) {
+        for (const snapId of profile.snapshotIds || []) {
+          await ftKvDelete(FT_PREFIX + "snap:" + profile.id + ":" + snapId);
+        }
+        await ftKvDelete(FT_PREFIX + "users:" + profile.id);
+      }
+      await ftStore.saveProfiles({});
+      ftChannel?.postMessage({ type: "cleared" });
     },
 
     async deleteProfile(profileId) {
@@ -6567,7 +6628,34 @@
     importBtn.textContent = "Yedek Y\u00fckle";
     importBtn.addEventListener("click", () => ftOpenBackupImport(doc, () => ftRenderDashboard(tab)));
 
-    actions.append(form, exportBtn, importBtn, ftMakeThemeButton(doc));
+    const totalOldCount = profiles.reduce((sum, p) => sum + Math.max(0, (p.snapshotIds?.length || 0) - 1), 0);
+    const pruneAllBtn = doc.createElement("button");
+    pruneAllBtn.type = "button";
+    pruneAllBtn.className = "ft-btn";
+    pruneAllBtn.textContent = "Eski Kay\u0131tlar\u0131 Sil" + (totalOldCount ? " (" + totalOldCount + ")" : "");
+    pruneAllBtn.disabled = totalOldCount === 0;
+    pruneAllBtn.title = "Her profilde yaln\u0131zca en son kayd\u0131 b\u0131rak\u0131r, t\u00fcm eski kay\u0131tlar\u0131 siler";
+    pruneAllBtn.addEventListener("click", async () => {
+      if (!tab.confirm("T\u00fcm profillerdeki " + totalOldCount + " eski kay\u0131t silinsin mi? (Her profilin yalnızca en son kayd\u0131 korunur.)")) return;
+      const res = await ftStore.pruneAllProfiles({ keepLast: 1 });
+      ftShowToast(doc, res.deletedCount + " eski kay\u0131t silindi.");
+      ftRenderDashboard(tab);
+    });
+
+    const clearAllBtn = doc.createElement("button");
+    clearAllBtn.type = "button";
+    clearAllBtn.className = "ft-btn danger";
+    clearAllBtn.textContent = "T\u00fcm\u00fcn\u00fc Temizle";
+    clearAllBtn.disabled = !profiles.length;
+    clearAllBtn.title = "T\u00fcm profilleri ve t\u00fcm tarama kay\u0131tlar\u0131n\u0131 kal\u0131c\u0131 olarak siler";
+    clearAllBtn.addEventListener("click", async () => {
+      if (!tab.confirm("Kay\u0131tl\u0131 t\u00fcm profiller ve t\u00fcm takip ge\u00e7mi\u015fi kal\u0131c\u0131 olarak silinsin mi?")) return;
+      await ftStore.clearAllData();
+      ftShowToast(doc, "T\u00fcm takip kay\u0131tlar\u0131 temizlendi.");
+      ftRenderDashboard(tab);
+    });
+
+    actions.append(form, exportBtn, importBtn, pruneAllBtn, clearAllBtn, ftMakeThemeButton(doc));
     top.append(titleGroup, actions);
     main.append(top);
 
@@ -6668,6 +6756,24 @@
       extLink.rel = "noopener";
       extLink.className = "ft-btn sm";
       extLink.textContent = "Profil \u2197";
+      foot.append(openBtn, extLink);
+
+      const oldCount = Math.max(0, (profile.snapshotIds?.length || 0) - 1);
+      if (oldCount > 0) {
+        const pruneBtn = doc.createElement("button");
+        pruneBtn.type = "button";
+        pruneBtn.className = "ft-btn sm";
+        pruneBtn.textContent = "Eskileri sil (" + oldCount + ")";
+        pruneBtn.title = "Son kay\u0131t hari\u00e7 bu profilin eski kay\u0131tlar\u0131n\u0131 sil";
+        pruneBtn.addEventListener("click", async () => {
+          if (!tab.confirm("@" + profile.username + " i\u00e7in son kay\u0131t hari\u00e7 " + oldCount + " eski kay\u0131t silinsin mi?")) return;
+          const res = await ftStore.pruneOldSnapshots(profile.id, { keepLast: 1 });
+          ftShowToast(doc, res.deletedCount + " eski kay\u0131t silindi.");
+          ftRenderDashboard(tab);
+        });
+        foot.append(pruneBtn);
+      }
+
       const delBtn = doc.createElement("button");
       delBtn.type = "button";
       delBtn.className = "ft-btn danger sm";
@@ -6678,7 +6784,7 @@
         await ftStore.deleteProfile(profile.id);
         ftRenderDashboard(tab);
       });
-      foot.append(openBtn, extLink, delBtn);
+      foot.append(delBtn);
       card.append(foot);
       grid.append(card);
     }
@@ -6709,6 +6815,8 @@
       resumeContext: null,
       pendingLargeConfirm: null,
       lastError: null,
+      selectedSnapIds: new Set(),
+      pruneRule: "keep1",
       accountChecks: new Map(),
       disposed: false,
     };
@@ -6764,7 +6872,7 @@
         ftNavigateInTab(tab, null);
         return;
       }
-      if (data?.type === "imported" || (state.profile && data?.profileId === state.profile.id)) {
+      if (data?.type === "cleared" || data?.type === "imported" || (state.profile && data?.profileId === state.profile.id)) {
         await resolveTarget();
         render();
       }
@@ -7459,6 +7567,41 @@
         });
         comp.append(resetBtn);
       }
+
+      if (state.snapshots.length > 1) {
+        const oldCount = state.snapshots.length - 1;
+        const quickPrune = doc.createElement("button");
+        quickPrune.type = "button";
+        quickPrune.className = "ft-btn danger sm";
+        quickPrune.style.marginLeft = "auto";
+        quickPrune.textContent = "Eski Kay\u0131tlar\u0131 Sil (" + oldCount + ")";
+        quickPrune.title = "Son kay\u0131t hari\u00e7 t\u00fcm eski kay\u0131tlar\u0131 siler";
+        quickPrune.addEventListener("click", async () => {
+          if (!tab.confirm("Son kay\u0131t hari\u00e7 " + oldCount + " eski kay\u0131t silinsin mi? (Yaln\u0131zca en g\u00fcncel kay\u0131t kal\u0131r.)")) return;
+          const res = await ftStore.pruneOldSnapshots(state.profile.id, { keepLast: 1 });
+          state.selectedSnapIds.clear();
+          await resolveTarget();
+          ftShowToast(doc, res.deletedCount + " eski kay\u0131t silindi.");
+          render();
+        });
+        comp.append(quickPrune);
+      } else {
+        const wipeOne = doc.createElement("button");
+        wipeOne.type = "button";
+        wipeOne.className = "ft-btn danger sm";
+        wipeOne.style.marginLeft = "auto";
+        wipeOne.textContent = "Kayd\u0131 Sil";
+        wipeOne.title = "Bu profildeki mevcut kayd\u0131 silip s\u0131f\u0131rdan ba\u015flamak i\u00e7in";
+        wipeOne.addEventListener("click", async () => {
+          if (!tab.confirm("@" + state.username + " profilindeki mevcut kay\u0131t silinsin mi?")) return;
+          await ftStore.pruneOldSnapshots(state.profile.id, { keepLast: 0 });
+          state.selectedSnapIds.clear();
+          await resolveTarget();
+          ftShowToast(doc, "Kay\u0131t silindi.");
+          render();
+        });
+        comp.append(wipeOne);
+      }
       main.append(comp);
 
       /* Incomplete snapshot warning */
@@ -8039,12 +8182,126 @@
     };
 
     const renderHistoryTab = (parent, sel) => {
+      const validIds = new Set(state.snapshots.map(s => s.id));
+      for (const sid of [...state.selectedSnapIds]) {
+        if (!validIds.has(sid)) state.selectedSnapIds.delete(sid);
+      }
+
+      /* Prune & bulk delete toolbar */
+      const bar = doc.createElement("div");
+      bar.className = "ft-compare";
+      const lbl = doc.createElement("label");
+      lbl.textContent = "Kay\u0131t Temizleme:";
+
+      const ruleSel = doc.createElement("select");
+      ruleSel.className = "ft-select";
+      const rules = [
+        ["keep1", "Son 1 kayd\u0131 tut (t\u00fcm eskileri sil)"],
+        ["keep5", "Son 5 kayd\u0131 tut"],
+        ["keep10", "Son 10 kayd\u0131 tut"],
+        ["keep30", "Son 30 kayd\u0131 tut"],
+        ["days7", "7 g\u00fcnden eskileri sil (sonuncuyu tut)"],
+        ["days30", "30 g\u00fcnden eskileri sil (sonuncuyu tut)"],
+        ["days90", "90 g\u00fcnden eskileri sil (sonuncuyu tut)"],
+      ];
+      for (const [val, text] of rules) {
+        const opt = doc.createElement("option");
+        opt.value = val;
+        opt.textContent = text;
+        ruleSel.append(opt);
+      }
+      ruleSel.value = state.pruneRule;
+      ruleSel.addEventListener("change", () => { state.pruneRule = ruleSel.value; });
+
+      const applyBtn = doc.createElement("button");
+      applyBtn.type = "button";
+      applyBtn.className = "ft-btn sm";
+      applyBtn.disabled = state.snapshots.length <= 1;
+      applyBtn.textContent = "Eski Kay\u0131tlar\u0131 Sil";
+      applyBtn.addEventListener("click", async () => {
+        const rule = state.pruneRule;
+        const opts = rule.startsWith("keep")
+          ? { keepLast: Number(rule.slice(4)) }
+          : { olderThanMs: Number(rule.slice(4)) * DAY };
+        const now = Date.now();
+        let previewCount = 0;
+        if (opts.keepLast) previewCount = Math.max(0, state.snapshots.length - opts.keepLast);
+        else if (opts.olderThanMs) {
+          const latestId = state.snapshots[state.snapshots.length - 1].id;
+          previewCount = state.snapshots.filter(s => s.id !== latestId && s.at < now - opts.olderThanMs).length;
+        }
+        if (!previewCount) {
+          ftShowToast(doc, "Bu kurala g\u00f6re silinecek eski kay\u0131t yok.");
+          return;
+        }
+        if (!tab.confirm(previewCount + " eski kay\u0131t kal\u0131c\u0131 olarak silinsin mi?")) return;
+        const res = await ftStore.pruneOldSnapshots(state.profile.id, { ...opts, now });
+        state.selectedSnapIds.clear();
+        await resolveTarget();
+        ftShowToast(doc, res.deletedCount + " eski kay\u0131t silindi.");
+        render();
+      });
+
+      bar.append(lbl, ruleSel, applyBtn);
+
+      if (state.selectedSnapIds.size > 0) {
+        const delSelBtn = doc.createElement("button");
+        delSelBtn.type = "button";
+        delSelBtn.className = "ft-btn danger sm";
+        delSelBtn.textContent = "Se\u00e7ilileri Sil (" + state.selectedSnapIds.size + ")";
+        delSelBtn.addEventListener("click", async () => {
+          const ids = [...state.selectedSnapIds];
+          if (!tab.confirm("Se\u00e7ilen " + ids.length + " kay\u0131t silinsin mi?")) return;
+          const res = await ftStore.deleteSnapshots(state.profile.id, ids);
+          state.selectedSnapIds.clear();
+          await resolveTarget();
+          ftShowToast(doc, res.deletedCount + " kay\u0131t silindi.");
+          render();
+        });
+        bar.append(delSelBtn);
+      }
+
+      const wipeAllBtn = doc.createElement("button");
+      wipeAllBtn.type = "button";
+      wipeAllBtn.className = "ft-btn danger sm";
+      wipeAllBtn.style.marginLeft = "auto";
+      wipeAllBtn.textContent = "T\u00fcm Kay\u0131tlar\u0131 Sil (" + state.snapshots.length + ")";
+      wipeAllBtn.addEventListener("click", async () => {
+        if (!tab.confirm("@" + state.username + " profilindeki t\u00fcm " + state.snapshots.length + " kay\u0131t silinsin mi?")) return;
+        const res = await ftStore.pruneOldSnapshots(state.profile.id, { keepLast: 0 });
+        state.selectedSnapIds.clear();
+        await resolveTarget();
+        ftShowToast(doc, res.deletedCount + " kay\u0131t silindi.");
+        render();
+      });
+      bar.append(wipeAllBtn);
+      parent.append(bar);
+
       const wrap = doc.createElement("div");
       wrap.className = "ft-table-wrap";
       const table = doc.createElement("table");
       table.className = "ft-table";
       const thead = doc.createElement("thead");
       const hrow = doc.createElement("tr");
+
+      const thCheck = doc.createElement("th");
+      const checkAll = doc.createElement("input");
+      checkAll.type = "checkbox";
+      checkAll.title = "T\u00fcm eski kay\u0131tlar\u0131 se\u00e7 (sonuncusu hari\u00e7)";
+      const oldIds = state.snapshots.slice(0, Math.max(0, state.snapshots.length - 1)).map(s => s.id);
+      checkAll.checked = oldIds.length > 0 && oldIds.every(id => state.selectedSnapIds.has(id));
+      checkAll.disabled = oldIds.length === 0;
+      checkAll.addEventListener("change", () => {
+        if (checkAll.checked) {
+          for (const id of oldIds) state.selectedSnapIds.add(id);
+        } else {
+          state.selectedSnapIds.clear();
+        }
+        render();
+      });
+      thCheck.append(checkAll);
+      hrow.append(thCheck);
+
       for (const col of ["Tarih / Saat", "Takip\u00e7i", "Takip", "Geri Etmeyen", "Profil Etmiyor", "Yeni Geri Etmeyen", "\u00c7ift Kopma", "Durum", "Not", "\u0130\u015flemler"]) {
         const th = doc.createElement("th");
         th.textContent = col;
@@ -8059,6 +8316,17 @@
         const snapDiff = ftComputeDiff(prev, snap, state.snapshots);
         const tr = doc.createElement("tr");
         if (snap.id === sel.targetSnap?.id || snap.id === sel.baseSnap?.id) tr.className = "selected";
+
+        const tdCheck = doc.createElement("td");
+        const cb = doc.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = state.selectedSnapIds.has(snap.id);
+        cb.addEventListener("change", () => {
+          if (cb.checked) state.selectedSnapIds.add(snap.id);
+          else state.selectedSnapIds.delete(snap.id);
+          render();
+        });
+        tdCheck.append(cb);
 
         const tdDate = doc.createElement("td");
         tdDate.textContent = ftFormatDateTime(snap.at);
@@ -8157,6 +8425,23 @@
           tdAct.append(baseBtn);
         }
 
+        if (idx > 0) {
+          const olderBtn = doc.createElement("button");
+          olderBtn.type = "button";
+          olderBtn.className = "ft-btn sm";
+          olderBtn.textContent = "Eskilerini sil";
+          olderBtn.title = "Bu kay\u0131ttan daha eski olan " + idx + " kayd\u0131 sil";
+          olderBtn.addEventListener("click", async () => {
+            if (!tab.confirm(ftFormatDateTime(snap.at) + " tarihinden eski " + idx + " kay\u0131t silinsin mi?")) return;
+            const res = await ftStore.pruneOldSnapshots(state.profile.id, { beforeAt: snap.at });
+            state.selectedSnapIds.clear();
+            await resolveTarget();
+            ftShowToast(doc, res.deletedCount + " eski kay\u0131t silindi.");
+            render();
+          });
+          tdAct.append(olderBtn);
+        }
+
         const delBtn = doc.createElement("button");
         delBtn.type = "button";
         delBtn.className = "ft-btn danger sm";
@@ -8164,12 +8449,13 @@
         delBtn.addEventListener("click", async () => {
           if (!tab.confirm(ftFormatDateTime(snap.at) + " kayd\u0131 silinsin mi?")) return;
           await ftStore.deleteSnapshot(state.profile.id, snap.id);
+          state.selectedSnapIds.delete(snap.id);
           await resolveTarget();
           render();
         });
         tdAct.append(delBtn);
 
-        tr.append(tdDate, tdFol, tdFing, tdO, tdI, tdNewO, tdBreak, tdStatus, tdNote, tdAct);
+        tr.append(tdCheck, tdDate, tdFol, tdFing, tdO, tdI, tdNewO, tdBreak, tdStatus, tdNote, tdAct);
         tbody.append(tr);
       }
 

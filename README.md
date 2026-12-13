@@ -40,9 +40,10 @@ highlights and profile pictures, at the largest size Instagram has.
   - Mutual breaks (`M → N`), where someone both unfollowed and stopped being followed at the
     same time (soft-block, block, or account deactivation), with an optional per-row account
     status check and reactivation detection.
-  - Full snapshot history, per-account timeline modal, configurable scan speed (`Hızlı` /
-    `Dengeli` / `Güvenli`), automatic Light/Dark theme synced with Instagram (with manual
-    override), JSON backup/import, and CSV export.
+  - Full snapshot history with bulk old-snapshot pruning (keep last N, older than X days,
+    checkbox selection, per-row delete older, or wipe all), per-account timeline modal,
+    configurable scan speed (`Hızlı` / `Dengeli` / `Güvenli`), automatic Light/Dark theme synced
+    with Instagram (with manual override), JSON backup/import, and CSV export.
 
 ## Install
 
