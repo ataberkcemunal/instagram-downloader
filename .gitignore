@@ -4,5 +4,7 @@
 instagram-downloader.js
 build.js
 smoke-test.js
+follow-tracker.test.js
 instagram-downloader-loader.user.js
 eski-bookmarkletler/
+docs/

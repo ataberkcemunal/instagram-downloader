@@ -40,6 +40,11 @@
  *                highlight, named after it, holding its uncropped cover and all its photos and
  *                videos at full resolution, each with open and download buttons (and first
  *                frame for videos). Like Posts, it works without the profile's tab.
+ *   Follows      On accessible profiles, a round button beside the following/followers counts
+ *                (and in Tampermonkey's menu): opens a standalone tab that records follower
+ *                and following snapshots per profile, compares any two snapshots across all
+ *                12 relationship transitions (including new non-followers-back, mutual breaks,
+ *                username changes and reappearances), and exports JSON backups and CSV lists.
  *
  * As a bookmarklet, each click turns the toolbars on or off. As a userscript (AUTO_START),
  * they appear on their own when Instagram loads.
@@ -874,6 +879,8 @@
     arrow: ["M6.5 17.5 17.5 6.5", "M8.5 6.5h9v9"],
     /* A highlight circle: all highlights. */
     ring: ["M12 3.5a8.5 8.5 0 1 1 0 17 8.5 8.5 0 0 1 0-17z", "M12 7.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9z"],
+    /* Two people: follower and following tracker. */
+    follows: ["M9.5 11a3.25 3.25 0 1 0 0-6.5 3.25 3.25 0 0 0 0 6.5z", "M3.5 19.5c.4-3 2.8-5 6-5s5.6 2 6 5", "M16 5.2a2.75 2.75 0 1 1 0 5.3", "M16.5 14.8c2.3.4 4 2 4.5 4.7"],
     busy: ["M12 3a9 9 0 1 0 9 9"],
     done: ["m5 12.5 4.5 4.5L19 7"],
   };
@@ -2074,14 +2081,29 @@
     if (!window.open(GALLERY_PAGE + kind + "/" + username, "_blank")) alert(POPUPS_BLOCKED);
   }
 
-  /* The gallery this tab's address asks for: { kind: "posts" or "highlights", username }, or null. */
+  /* The gallery or tracker this tab's address asks for: { kind: "posts" | "highlights" | "follows",
+     username }, or null. */
   function galleryOfPage() {
-    const [, kind, username] = (location.pathname + location.hash)
-      .match(/^\/robots\.txt#instagram-downloader\/(posts|highlights)\/([A-Za-z0-9._]+)$/) || [];
-    return kind ? { kind, username } : null;
+    const full = location.pathname + location.hash;
+    const [, kind, username] = full.match(/^\/robots\.txt#instagram-downloader\/(posts|highlights)\/([A-Za-z0-9._]+)$/) || [];
+    if (kind) return { kind, username };
+    const followsMatch = full.match(/^\/robots\.txt#instagram-downloader\/follows(?:\/(id:\d+|[A-Za-z0-9._]+))?$/);
+    if (followsMatch) return { kind: "follows", username: followsMatch[1] || null };
+    return null;
   }
 
   function showGalleryOfPage({ kind, username }) {
+    if (kind === "follows") {
+      if (!window.__ftHashBound) {
+        window.__ftHashBound = true;
+        window.addEventListener("hashchange", () => {
+          const next = galleryOfPage();
+          if (next?.kind === "follows") showFollowTracker(window, next.username);
+        });
+      }
+      showFollowTracker(window, username);
+      return;
+    }
     showLoading(window);
     const shown = kind === "posts" ? showAllPosts(window, username)
       : showAllHighlights(window, username, savedCircles(username));
@@ -2543,6 +2565,21 @@
     return null;
   }
 
+  /* Whether the viewer can open the profile's follower/following lists (even when it has 0 posts). */
+  const profileFollowAccess = new Map();
+  function canSeeFollows(username, done) {
+    if (!username) return false;
+    if (profileFollowAccess.has(username)) return profileFollowAccess.get(username);
+    profileFollowAccess.set(username, null);
+    profileInfo(username).then(user => {
+      const viewer = document.cookie.match(/(?:^|;\s*)ds_user_id=(\d+)/)?.[1];
+      const open = !user || !user.is_private || !!user.followed_by_viewer || user.id === viewer;
+      profileFollowAccess.set(username, open);
+      done();
+    });
+    return null;
+  }
+
   /* What Instagram says about a profile (its id, whether it is private...), asked once per
      profile; null if it doesn't answer. A failed answer isn't kept, so it is asked again later. */
   const profileInfos = new Map();
@@ -2728,6 +2765,28 @@
     if (!tab || !username) return null;
     if (tab.pathname.toLowerCase().replace(/\/$/, "") !== "/" + username.toLowerCase()) return null;
     return tab.querySelector("svg") || tab;
+  }
+
+  /* Follow tracker button beside the profile header's following/followers count. */
+  function buildFollowsButtonHost() {
+    const host = makeHost(window, POSTS_BUTTON_CSS,
+      [["", [["follows", "Takip ve takip\u00e7i takibi (yeni sekmede a\u00e7)", () => openFollowTracker(profileOfPage())]]]]);
+    isolateEvents(host);
+    return host;
+  }
+
+  /* The profile's following (or followers) link to anchor the Follow Tracker button beside. */
+  function followButtonAnchor() {
+    const header = profileHeader();
+    const username = profileOfPage();
+    if (!username) return null;
+    const scope = header || document.querySelector("main");
+    if (!scope) return null;
+    const prefix = "/" + username.toLowerCase() + "/";
+    const links = [...scope.querySelectorAll("a[href]")].filter(link =>
+      !link.closest('[role="dialog"]') && link.getBoundingClientRect().width > 0);
+    return links.find(link => link.pathname.toLowerCase().replace(/\/$/, "") === prefix + "following") ||
+      links.find(link => link.pathname.toLowerCase().replace(/\/$/, "") === prefix + "followers") || null;
   }
 
   /* ---------- Buttons next to Save ---------- */
@@ -3697,6 +3756,21 @@
         }
       }
 
+      if (onProfile && canSeeFollows(profileOfPage(), soon)) {
+        const followsAnchor = followButtonAnchor();
+        const rect = followsAnchor && isNearScreen(followsAnchor) && isShown(followsAnchor, false) ? visibleRect(followsAnchor) : null;
+        if (followsAnchor && (!rect || isUncovered(followsAnchor, ...centreOf(rect)))) {
+          current.add(followsAnchor);
+          let entry = entries.get(followsAnchor);
+          if (!entry) {
+            entry = { kind: "followsButton", host: buildFollowsButtonHost(), style: null };
+            entries.set(followsAnchor, entry);
+            layer.append(entry.host);
+          }
+          show(entry, followsAnchor, "side", 10, ";color:" + getComputedStyle(followsAnchor).color);
+        }
+      }
+
       for (const [key, entry] of entries) {
         if (!key.isConnected || (entry.restore && !current.has(key))) {
           entry.host.closeCarouselMenu?.();
@@ -4183,6 +4257,3139 @@
     kindOf: kinds => kinds.length > 3 ? kinds.length + " photos and videos" : kinds.join(", "),
   };
 
+  /* ---------- Follow tracker: analysis engine ---------- */
+
+  /* Every account X has a 2-bit relationship with a tracked profile P at any snapshot:
+     M = mutual (P follows X and X follows P), O = P follows X only (not following back),
+     I = X follows P only (profile does not follow back), N = neither. Comparing two snapshots
+     classifies every change into one of 12 disjoint transitions. */
+  const FT_STATE_LABEL = {
+    M: "Kar\u015f\u0131l\u0131kl\u0131",
+    O: "Geri takip etmiyor",
+    I: "Profil takip etmiyor",
+    N: "\u0130li\u015fki yok",
+  };
+
+  const FT_TRANSITIONS = {
+    "M->N": {
+      key: "M->N", from: "M", to: "N", priority: 1, tone: "critical", canCheckAccount: true,
+      label: "\u00c7ift y\u00f6nl\u00fc kopma",
+      shortLabel: "Kar\u015f\u0131l\u0131kl\u0131 \u2192 \u0130li\u015fki yok",
+      detail: "Hem takibi b\u0131rakt\u0131 hem profilin onu takibi d\u00fc\u015ft\u00fc (takipten \u00e7\u0131karma / engel / hesap dondurma).",
+    },
+    "M->O": {
+      key: "M->O", from: "M", to: "O", priority: 2, tone: "danger", canCheckAccount: false,
+      label: "Takibi b\u0131rakt\u0131 (yeni geri takip etmeyen)",
+      shortLabel: "Kar\u015f\u0131l\u0131kl\u0131 \u2192 Geri takip etmiyor",
+      detail: "Kar\u015f\u0131 taraf takibi b\u0131rakt\u0131, profil h\u00e2l\u00e2 takip ediyor.",
+    },
+    "N->O": {
+      key: "N->O", from: "N", to: "O", priority: 3, tone: "warn", canCheckAccount: false,
+      label: "Yeni takip edildi (geri takip yok)",
+      shortLabel: "Yeni takip \u2192 Geri takip etmiyor",
+      detail: "Profil bu hesab\u0131 yeni takip etti, kar\u015f\u0131 taraf hen\u00fcz geri takip etmiyor.",
+    },
+    "I->O": {
+      key: "I->O", from: "I", to: "O", priority: 4, tone: "warn", canCheckAccount: false,
+      label: "Rol de\u011fi\u015fti (Takip\u00e7i \u2192 Geri takip etmeyen)",
+      shortLabel: "Takip\u00e7iydi \u2192 Geri takip etmiyor",
+      detail: "Profil bu hesab\u0131 takip etti ancak kar\u015f\u0131 taraf ayn\u0131 arada takibi b\u0131rakt\u0131.",
+    },
+    "M->I": {
+      key: "M->I", from: "M", to: "I", priority: 5, tone: "info", canCheckAccount: false,
+      label: "Profil takibi d\u00fc\u015ft\u00fc (o h\u00e2l\u00e2 takip ediyor)",
+      shortLabel: "Kar\u015f\u0131l\u0131kl\u0131 \u2192 Sadece o takip ediyor",
+      detail: "Profil takibi b\u0131rakt\u0131 veya kar\u015f\u0131 taraf profili takip\u00e7ilerinden \u00e7\u0131kard\u0131.",
+    },
+    "O->N": {
+      key: "O->N", from: "O", to: "N", priority: 6, tone: "muted", canCheckAccount: true,
+      label: "Tek tarafl\u0131 takip bitti",
+      shortLabel: "Geri takip etmiyordu \u2192 \u0130li\u015fki yok",
+      detail: "Profil takibi b\u0131rakt\u0131, kar\u015f\u0131 taraf takip\u00e7iden \u00e7\u0131kard\u0131/engelledi veya hesap donduruldu.",
+    },
+    "I->N": {
+      key: "I->N", from: "I", to: "N", priority: 7, tone: "muted", canCheckAccount: true,
+      label: "Tek tarafl\u0131 takip\u00e7i gitti",
+      shortLabel: "Sadece o takip ediyordu \u2192 \u0130li\u015fki yok",
+      detail: "Takip\u00e7i takibi b\u0131rakt\u0131, takip\u00e7ilerden \u00e7\u0131kar\u0131ld\u0131 veya hesap donduruldu.",
+    },
+    "O->I": {
+      key: "O->I", from: "O", to: "I", priority: 8, tone: "info", canCheckAccount: false,
+      label: "Rol de\u011fi\u015fti (Geri takip etmeyen \u2192 Takip\u00e7i)",
+      shortLabel: "Profil takip ediyordu \u2192 Sadece o takip ediyor",
+      detail: "Kar\u015f\u0131 taraf profili takip etti, profilin onu takibi d\u00fc\u015ft\u00fc.",
+    },
+    "O->M": {
+      key: "O->M", from: "O", to: "M", priority: 9, tone: "good", canCheckAccount: false,
+      label: "Geri takip geldi (Kar\u015f\u0131l\u0131kl\u0131 oldu)",
+      shortLabel: "Geri takip etmiyordu \u2192 Kar\u015f\u0131l\u0131kl\u0131",
+      detail: "Profil zaten takip ediyordu, kar\u015f\u0131 taraf da geri takip etti.",
+    },
+    "I->M": {
+      key: "I->M", from: "I", to: "M", priority: 10, tone: "good", canCheckAccount: false,
+      label: "Profil geri takip etti (Kar\u015f\u0131l\u0131kl\u0131 oldu)",
+      shortLabel: "Takip\u00e7iydi \u2192 Kar\u015f\u0131l\u0131kl\u0131",
+      detail: "Kar\u015f\u0131 taraf takip ediyordu, profil de geri takip etti.",
+    },
+    "N->M": {
+      key: "N->M", from: "N", to: "M", priority: 11, tone: "good", canCheckAccount: false,
+      label: "Yeni kar\u015f\u0131l\u0131kl\u0131 takip",
+      shortLabel: "\u0130li\u015fki yok \u2192 Kar\u015f\u0131l\u0131kl\u0131",
+      detail: "\u0130ki taraf da birbirini takip etti (veya dondurulmu\u015f hesap geri a\u00e7\u0131ld\u0131).",
+    },
+    "N->I": {
+      key: "N->I", from: "N", to: "I", priority: 12, tone: "good", canCheckAccount: false,
+      label: "Yeni takip\u00e7i (profil geri takip etmiyor)",
+      shortLabel: "\u0130li\u015fki yok \u2192 Yeni takip\u00e7i",
+      detail: "Profili yeni takip etmeye ba\u015flad\u0131, profil hen\u00fcz geri takip etmiyor.",
+    },
+  };
+
+  function ftRelState(isFollowing, isFollower) {
+    if (isFollowing && isFollower) return "M";
+    if (isFollowing) return "O";
+    if (isFollower) return "I";
+    return "N";
+  }
+
+  function ftUniqueIds(list) {
+    const out = [];
+    const seen = new Set();
+    for (const raw of list || []) {
+      const id = String(raw || "").trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
+  }
+
+  /* Partitions one snapshot into deduplicated follower/following sets and disjoint M/O/I lists. */
+  function ftComputeSnapshotSets(snap) {
+    const followers = ftUniqueIds(snap?.followers);
+    const following = ftUniqueIds(snap?.following);
+    const followersSet = new Set(followers);
+    const followingSet = new Set(following);
+    const mutual = [];
+    const notFollowingBack = [];
+    const notFollowedBack = [];
+    for (const id of following) {
+      if (followersSet.has(id)) mutual.push(id);
+      else notFollowingBack.push(id);
+    }
+    for (const id of followers) {
+      if (!followingSet.has(id)) notFollowedBack.push(id);
+    }
+    return { followers, following, followersSet, followingSet, mutual, notFollowingBack, notFollowedBack };
+  }
+
+  /* Checks if an account returned from N after previously dropping to N in earlier snapshots
+     (a strong sign of temporary account deactivation/reactivation). */
+  function ftFindPriorDrop(id, snapshotsUpToPrev) {
+    let lastNonN = null;
+    let dropped = null;
+    for (const snap of snapshotsUpToPrev) {
+      const sets = snap._sets || (snap._sets = ftComputeSnapshotSets(snap));
+      const state = ftRelState(sets.followingSet.has(id), sets.followersSet.has(id));
+      if (state !== "N") {
+        lastNonN = state;
+        dropped = null;
+      } else if (lastNonN && !dropped) {
+        dropped = { lostAt: snap.at, lostFrom: lastNonN };
+      }
+    }
+    return dropped;
+  }
+
+  /* Collects net username changes across snapshots strictly after prevSnap up to currSnap. */
+  function ftCollectUsernameChanges(prevSnap, currSnap, allSnapshots) {
+    if (!currSnap) return [];
+    if (!prevSnap) return [...(currSnap.usernameChanges || [])];
+    const between = Array.isArray(allSnapshots) && allSnapshots.length
+      ? allSnapshots.filter(s => s.at > prevSnap.at && s.at <= currSnap.at).sort((a, b) => a.at - b.at)
+      : [currSnap];
+    const chain = new Map();
+    for (const snap of between) {
+      for (const change of snap.usernameChanges || []) {
+        const id = String(change.id || "");
+        if (!id || !change.from || !change.to) continue;
+        const existing = chain.get(id);
+        if (existing) existing.to = change.to;
+        else chain.set(id, { id, from: change.from, to: change.to, at: snap.at });
+      }
+    }
+    return [...chain.values()].filter(change => change.from !== change.to);
+  }
+
+  /* Compares prevSnap (or null for baseline) against currSnap. allSnapshots (optional, oldest
+     first) enables reappearance detection and cumulative username change tracking across A->B. */
+  function ftComputeDiff(prevSnap, currSnap, allSnapshots = []) {
+    const curr = currSnap._sets || (currSnap._sets = ftComputeSnapshotSets(currSnap));
+    if (!prevSnap) {
+      return {
+        isBaseline: true,
+        prevSnap: null,
+        currSnap,
+        prev: null,
+        curr,
+        transitions: [],
+        byKey: Object.fromEntries(Object.keys(FT_TRANSITIONS).map(key => [key, []])),
+        transitionById: new Map(),
+        mutualBreaks: [],
+        newNotFollowingBack: [],
+        leftNotFollowingBack: [],
+        newNotFollowedBack: [],
+        leftNotFollowedBack: [],
+        followersGained: [],
+        followersLost: [],
+        followingGained: [],
+        followingLost: [],
+        reappeared: [],
+        usernameChanges: ftCollectUsernameChanges(null, currSnap, allSnapshots),
+        counts: {
+          prevFollowers: null, currFollowers: curr.followers.length, deltaFollowers: 0,
+          prevFollowing: null, currFollowing: curr.following.length, deltaFollowing: 0,
+          prevMutual: null, currMutual: curr.mutual.length, deltaMutual: 0,
+          prevO: null, currO: curr.notFollowingBack.length, deltaO: 0,
+          prevI: null, currI: curr.notFollowedBack.length, deltaI: 0,
+        },
+      };
+    }
+
+    const prev = prevSnap._sets || (prevSnap._sets = ftComputeSnapshotSets(prevSnap));
+    const allIds = new Set([...prev.followers, ...prev.following, ...curr.followers, ...curr.following]);
+    const historyUpToPrev = Array.isArray(allSnapshots)
+      ? allSnapshots.filter(s => s.at <= prevSnap.at).sort((a, b) => a.at - b.at)
+      : [];
+
+    const byKey = Object.fromEntries(Object.keys(FT_TRANSITIONS).map(key => [key, []]));
+    const transitions = [];
+    const transitionById = new Map();
+    const reappeared = [];
+
+    for (const id of allIds) {
+      const from = ftRelState(prev.followingSet.has(id), prev.followersSet.has(id));
+      const to = ftRelState(curr.followingSet.has(id), curr.followersSet.has(id));
+      if (from === to) continue;
+      const key = from + "->" + to;
+      const entry = { id, from, to, key, meta: FT_TRANSITIONS[key], reappeared: null };
+      if (from === "N" && historyUpToPrev.length > 1) {
+        const drop = ftFindPriorDrop(id, historyUpToPrev);
+        if (drop) {
+          entry.reappeared = { ...drop, returnedTo: to };
+          reappeared.push(entry);
+        }
+      }
+      transitions.push(entry);
+      transitionById.set(id, entry);
+      if (byKey[key]) byKey[key].push(entry);
+    }
+
+    transitions.sort((a, b) => (a.meta.priority - b.meta.priority) || a.id.localeCompare(b.id));
+
+    const newNotFollowingBack = [...byKey["M->O"], ...byKey["N->O"], ...byKey["I->O"]];
+    const leftNotFollowingBack = [...byKey["O->M"], ...byKey["O->N"], ...byKey["O->I"]];
+    const newNotFollowedBack = [...byKey["M->I"], ...byKey["N->I"], ...byKey["O->I"]];
+    const leftNotFollowedBack = [...byKey["I->M"], ...byKey["I->N"], ...byKey["I->O"]];
+    const followersGained = [...byKey["O->M"], ...byKey["N->M"], ...byKey["N->I"], ...byKey["O->I"]];
+    const followersLost = [...byKey["M->N"], ...byKey["M->O"], ...byKey["I->O"], ...byKey["I->N"]];
+    const followingGained = [...byKey["N->O"], ...byKey["I->O"], ...byKey["I->M"], ...byKey["N->M"]];
+    const followingLost = [...byKey["M->N"], ...byKey["M->I"], ...byKey["O->N"], ...byKey["O->I"]];
+    const usernameChanges = ftCollectUsernameChanges(prevSnap, currSnap, allSnapshots);
+
+    return {
+      isBaseline: false,
+      prevSnap,
+      currSnap,
+      prev,
+      curr,
+      transitions,
+      byKey,
+      transitionById,
+      mutualBreaks: byKey["M->N"],
+      newNotFollowingBack,
+      leftNotFollowingBack,
+      newNotFollowedBack,
+      leftNotFollowedBack,
+      followersGained,
+      followersLost,
+      followingGained,
+      followingLost,
+      reappeared,
+      usernameChanges,
+      counts: {
+        prevFollowers: prev.followers.length,
+        currFollowers: curr.followers.length,
+        deltaFollowers: curr.followers.length - prev.followers.length,
+        prevFollowing: prev.following.length,
+        currFollowing: curr.following.length,
+        deltaFollowing: curr.following.length - prev.following.length,
+        prevMutual: prev.mutual.length,
+        currMutual: curr.mutual.length,
+        deltaMutual: curr.mutual.length - prev.mutual.length,
+        prevO: prev.notFollowingBack.length,
+        currO: curr.notFollowingBack.length,
+        deltaO: curr.notFollowingBack.length - prev.notFollowingBack.length,
+        prevI: prev.notFollowedBack.length,
+        currI: curr.notFollowedBack.length,
+        deltaI: curr.notFollowedBack.length - prev.notFollowedBack.length,
+      },
+    };
+  }
+
+  /* Computes how long each account currently in targetState (M, O or I) at the latest snapshot
+     of snapshotsUpToCurr has continuously stayed in that state, and which state it entered from. */
+  function ftComputeStreaks(targetState, snapshotsUpToCurr) {
+    const streaks = new Map();
+    if (!snapshotsUpToCurr?.length) return streaks;
+    const last = snapshotsUpToCurr[snapshotsUpToCurr.length - 1];
+    const lastSets = last._sets || (last._sets = ftComputeSnapshotSets(last));
+    const list = targetState === "O" ? lastSets.notFollowingBack
+      : targetState === "I" ? lastSets.notFollowedBack
+      : lastSets.mutual;
+    for (const snap of snapshotsUpToCurr) {
+      if (!snap._sets) snap._sets = ftComputeSnapshotSets(snap);
+    }
+    for (const id of list) {
+      let scans = 1;
+      let sinceAt = last.at;
+      let enteredFrom = null;
+      for (let i = snapshotsUpToCurr.length - 2; i >= 0; i--) {
+        const snap = snapshotsUpToCurr[i];
+        const state = ftRelState(snap._sets.followingSet.has(id), snap._sets.followersSet.has(id));
+        if (state === targetState) {
+          scans++;
+          sinceAt = snap.at;
+        } else {
+          enteredFrom = state;
+          break;
+        }
+      }
+      streaks.set(id, { scans, sinceAt, enteredFrom, sinceFirst: enteredFrom === null });
+    }
+    return streaks;
+  }
+
+  /* Builds the full chronological history of one account across all snapshots of a profile. */
+  function ftBuildUserTimeline(userId, snapshots, userRecord) {
+    const id = String(userId);
+    const ordered = [...(snapshots || [])].sort((a, b) => a.at - b.at);
+    const events = [];
+    let prevState = null;
+    let everSeen = false;
+    for (const snap of ordered) {
+      const sets = snap._sets || (snap._sets = ftComputeSnapshotSets(snap));
+      const state = ftRelState(sets.followingSet.has(id), sets.followersSet.has(id));
+      for (const change of snap.usernameChanges || []) {
+        if (String(change.id) === id) {
+          events.push({ type: "username", at: snap.at, snapId: snap.id, from: change.from, to: change.to });
+        }
+      }
+      if (!everSeen) {
+        if (state !== "N") {
+          everSeen = true;
+          events.push({
+            type: prevState === null ? "initial" : "transition",
+            at: snap.at,
+            snapId: snap.id,
+            from: prevState,
+            to: state,
+            key: prevState ? prevState + "->" + state : null,
+            meta: prevState ? FT_TRANSITIONS[prevState + "->" + state] : null,
+          });
+        }
+      } else if (state !== prevState) {
+        const key = prevState + "->" + state;
+        events.push({
+          type: "transition",
+          at: snap.at,
+          snapId: snap.id,
+          from: prevState,
+          to: state,
+          key,
+          meta: FT_TRANSITIONS[key] || null,
+        });
+      }
+      prevState = state;
+    }
+    return {
+      id,
+      user: userRecord || { u: id, n: "" },
+      currentState: prevState || "N",
+      events,
+    };
+  }
+
+  /* Evaluates whether a fetched snapshot appears complete or was capped/interrupted. */
+  function ftDetectSnapshotQuality(reported, fetched, aborted = false, error = null) {
+    const warnings = [];
+    const checkSide = (rep, got, label) => {
+      if (aborted) return false;
+      if (error) return false;
+      if (typeof rep === "number" && rep >= 10 && got === 0) {
+        warnings.push("Instagram " + label + " listesini bo\u015f d\u00f6nd\u00fcrd\u00fc (beklenen ~" + rep + ").");
+        return false;
+      }
+      if (typeof rep === "number" && rep > 30 && got < Math.floor(rep * 0.85)) {
+        warnings.push("Instagram " + label + " listesini k\u0131s\u0131tlam\u0131\u015f olabilir (" + got + " / ~" + rep + " al\u0131nd\u0131).");
+        return false;
+      }
+      return true;
+    };
+    if (aborted) warnings.push("Tarama tamamlanmadan durduruldu.");
+    if (error) warnings.push("Tarama hatayla kesildi: " + error);
+    const followers = checkSide(reported?.followers, fetched?.followers ?? 0, "takip\u00e7i");
+    const following = checkSide(reported?.following, fetched?.following ?? 0, "takip edilen");
+    return { followers, following, allComplete: followers && following, warnings };
+  }
+
+  /* Finds the latest complete snapshot strictly before targetIndex, falling back to targetIndex - 1
+     if none is complete so the user can still inspect a diff with a warning. */
+  function ftFindPreviousComplete(snapshots, targetIndex) {
+    if (!snapshots || targetIndex <= 0) return null;
+    for (let i = targetIndex - 1; i >= 0; i--) {
+      const c = snapshots[i].complete;
+      if (!c || (c.followers !== false && c.following !== false)) return snapshots[i];
+    }
+    return snapshots[targetIndex - 1];
+  }
+
+  /* Merges fetched user records into the profile's shared dictionary and records username changes. */
+  function ftMergeUsers(existingDict, fetchedUsers, timestamp) {
+    const userDict = { ...(existingDict || {}) };
+    const usernameChanges = [];
+    const seenChange = new Set();
+    for (const raw of fetchedUsers || []) {
+      const id = String(raw?.pk ?? raw?.id ?? "").trim();
+      if (!id) continue;
+      const username = String(raw.username || "").trim();
+      const fullName = String(raw.full_name ?? raw.fullName ?? "").trim();
+      const isPrivate = raw.is_private ?? raw.isPrivate;
+      const isVerified = raw.is_verified ?? raw.isVerified;
+      const prev = userDict[id];
+      const next = prev ? { ...prev } : { u: username, n: fullName };
+      if (prev && prev.u && username && prev.u !== username) {
+        if (!seenChange.has(id)) {
+          seenChange.add(id);
+          usernameChanges.push({ id, from: prev.u, to: username });
+        }
+        const history = Array.isArray(prev.h) ? [...prev.h] : [];
+        history.push([timestamp, prev.u]);
+        next.h = history.slice(-20);
+      }
+      if (username) next.u = username;
+      if (fullName || !prev) next.n = fullName;
+      if (typeof isPrivate === "boolean") {
+        if (isPrivate) next.p = 1;
+        else delete next.p;
+      }
+      if (typeof isVerified === "boolean") {
+        if (isVerified) next.v = 1;
+        else delete next.v;
+      }
+      userDict[id] = next;
+    }
+    return { userDict, usernameChanges };
+  }
+
+  /* Formats an RFC 4180 CSV string with UTF-8 BOM so Turkish characters open cleanly in Excel. */
+  function ftBuildCsv(headers, rows) {
+    const cell = value => {
+      const text = String(value ?? "");
+      return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+    };
+    return "\uFEFF" + [headers, ...rows].map(row => row.map(cell).join(",")).join("\r\n");
+  }
+
+  /* ---------- Follow tracker: storage and backup ---------- */
+
+  /* Uses Tampermonkey storage under the "ft:" prefix (isolated from download keys "d:" and "i:"),
+     or a dedicated IndexedDB database when running as a bookmarklet without GM_* APIs. */
+  const FT_PREFIX = "ft:";
+  const FT_PROFILES_KEY = FT_PREFIX + "profiles";
+  const ftChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("instagramFollowTracker") : null;
+
+  let ftIdbPromise = null;
+  function ftOpenIdb() {
+    if (!ftIdbPromise) {
+      ftIdbPromise = new Promise((resolve, reject) => {
+        try {
+          const open = indexedDB.open("instagramFollowTracker", 1);
+          open.onupgradeneeded = () => {
+            if (!open.result.objectStoreNames?.contains?.("kv")) open.result.createObjectStore("kv");
+          };
+          open.onsuccess = () => resolve(open.result);
+          open.onerror = () => reject(open.error);
+        } catch (error) {
+          reject(error);
+        }
+      });
+    }
+    return ftIdbPromise;
+  }
+
+  async function ftKvGet(key, fallback = null) {
+    if (gm) {
+      const value = GM_getValue(key, undefined);
+      return value === undefined ? fallback : value;
+    }
+    try {
+      const db = await ftOpenIdb();
+      const store = db.transaction("kv", "readonly").objectStore("kv");
+      if (typeof store.get === "function") {
+        const value = await request(store.get(key));
+        return value === undefined ? fallback : value;
+      }
+      const keys = await request(store.getAllKeys());
+      const values = await request(store.getAll());
+      const index = keys.indexOf(key);
+      return index >= 0 ? values[index] : fallback;
+    } catch (error) {
+      return fallback;
+    }
+  }
+
+  async function ftKvSet(key, value) {
+    if (gm) {
+      GM_setValue(key, value);
+      return;
+    }
+    const db = await ftOpenIdb();
+    await request(db.transaction("kv", "readwrite").objectStore("kv").put(value, key));
+  }
+
+  async function ftKvDelete(key) {
+    if (gm) {
+      GM_deleteValue(key);
+      return;
+    }
+    const db = await ftOpenIdb();
+    await request(db.transaction("kv", "readwrite").objectStore("kv").delete(key));
+  }
+
+  function ftStripSnapshot(snap) {
+    return {
+      id: String(snap.id),
+      at: Number(snap.at) || Date.now(),
+      username: String(snap.username || ""),
+      fullName: String(snap.fullName || ""),
+      reported: {
+        followers: typeof snap.reported?.followers === "number" ? snap.reported.followers : null,
+        following: typeof snap.reported?.following === "number" ? snap.reported.following : null,
+      },
+      followers: ftUniqueIds(snap.followers),
+      following: ftUniqueIds(snap.following),
+      complete: {
+        followers: snap.complete?.followers !== false,
+        following: snap.complete?.following !== false,
+      },
+      warnings: Array.isArray(snap.warnings) ? snap.warnings.map(String) : [],
+      usernameChanges: Array.isArray(snap.usernameChanges) ? snap.usernameChanges.map(change => ({
+        id: String(change.id),
+        from: String(change.from || ""),
+        to: String(change.to || ""),
+      })) : [],
+      note: String(snap.note || ""),
+    };
+  }
+
+  function ftSummarizeSnapshots(snapshots) {
+    if (!snapshots.length) return null;
+    const ordered = [...snapshots].sort((a, b) => a.at - b.at);
+    const latest = ordered[ordered.length - 1];
+    const prev = ftFindPreviousComplete(ordered, ordered.length - 1);
+    const diff = ftComputeDiff(prev, latest, ordered);
+    return {
+      snapId: latest.id,
+      at: latest.at,
+      followers: diff.counts.currFollowers,
+      following: diff.counts.currFollowing,
+      mutual: diff.counts.currMutual,
+      notFollowingBack: diff.counts.currO,
+      notFollowedBack: diff.counts.currI,
+      deltaFollowers: diff.isBaseline ? null : diff.counts.deltaFollowers,
+      deltaFollowing: diff.isBaseline ? null : diff.counts.deltaFollowing,
+      newNotFollowingBack: diff.isBaseline ? 0 : diff.newNotFollowingBack.length,
+      unfollowedStillFollowing: diff.isBaseline ? 0 : diff.byKey["M->O"].length,
+      mutualBreaks: diff.isBaseline ? 0 : diff.mutualBreaks.length,
+      complete: latest.complete?.followers !== false && latest.complete?.following !== false,
+      totalScans: ordered.length,
+    };
+  }
+
+  const ftStore = {
+    async getProfiles() {
+      const data = await ftKvGet(FT_PROFILES_KEY, null);
+      return data && typeof data === "object" ? data : {};
+    },
+
+    async saveProfiles(profiles) {
+      await ftKvSet(FT_PROFILES_KEY, profiles);
+    },
+
+    async findProfileByUsername(username) {
+      if (!username) return null;
+      const needle = String(username).trim().toLowerCase();
+      const profiles = await ftStore.getProfiles();
+      for (const profile of Object.values(profiles)) {
+        if (profile.username?.toLowerCase() === needle) return profile;
+      }
+      for (const profile of Object.values(profiles)) {
+        if ((profile.prevUsernames || []).some(old => old.toLowerCase() === needle)) return profile;
+      }
+      return null;
+    },
+
+    async getUsers(profileId) {
+      const data = await ftKvGet(FT_PREFIX + "users:" + profileId, null);
+      return data && typeof data === "object" ? data : {};
+    },
+
+    async saveUsers(profileId, users) {
+      await ftKvSet(FT_PREFIX + "users:" + profileId, users);
+    },
+
+    async getSnapshot(profileId, snapId) {
+      return await ftKvGet(FT_PREFIX + "snap:" + profileId + ":" + snapId, null);
+    },
+
+    async getAllSnapshots(profileId) {
+      const profiles = await ftStore.getProfiles();
+      const meta = profiles[profileId];
+      if (!meta || !Array.isArray(meta.snapshotIds)) return [];
+      const list = [];
+      for (const snapId of meta.snapshotIds) {
+        const snap = await ftStore.getSnapshot(profileId, snapId);
+        if (snap) list.push(snap);
+      }
+      return list.sort((a, b) => a.at - b.at);
+    },
+
+    async saveScanResult({ meta, followersUsers, followingUsers, quality, at = Date.now() }) {
+      const profileId = String(meta.id);
+      const profiles = await ftStore.getProfiles();
+      const existingProfile = profiles[profileId] || {
+        id: profileId,
+        username: meta.username,
+        fullName: meta.fullName || "",
+        prevUsernames: [],
+        snapshotIds: [],
+        updatedAt: at,
+        lastSummary: null,
+      };
+      const existingUsers = await ftStore.getUsers(profileId);
+      const { userDict, usernameChanges } = ftMergeUsers(existingUsers, [...followersUsers, ...followingUsers], at);
+      const snapId = String(at) + (existingProfile.snapshotIds.includes(String(at)) ? "_" + Math.random().toString(36).slice(2, 6) : "");
+      const snap = ftStripSnapshot({
+        id: snapId,
+        at,
+        username: meta.username,
+        fullName: meta.fullName || "",
+        reported: { followers: meta.reportedFollowers, following: meta.reportedFollowing },
+        followers: followersUsers.map(user => user.pk ?? user.id),
+        following: followingUsers.map(user => user.pk ?? user.id),
+        complete: { followers: quality.followers, following: quality.following },
+        warnings: quality.warnings || [],
+        usernameChanges,
+        note: "",
+      });
+
+      await ftStore.saveUsers(profileId, userDict);
+      await ftKvSet(FT_PREFIX + "snap:" + profileId + ":" + snapId, snap);
+
+      const prevUsernames = Array.isArray(existingProfile.prevUsernames) ? [...existingProfile.prevUsernames] : [];
+      if (existingProfile.username && meta.username && existingProfile.username.toLowerCase() !== meta.username.toLowerCase()) {
+        if (!prevUsernames.includes(existingProfile.username)) prevUsernames.push(existingProfile.username);
+      }
+      const existingSnaps = await ftStore.getAllSnapshots(profileId);
+      const allSnaps = [...existingSnaps, snap].sort((a, b) => a.at - b.at);
+      const updatedProfile = {
+        ...existingProfile,
+        username: meta.username || existingProfile.username,
+        fullName: meta.fullName || existingProfile.fullName,
+        prevUsernames,
+        snapshotIds: allSnaps.map(item => item.id),
+        updatedAt: at,
+        lastSummary: ftSummarizeSnapshots(allSnaps),
+      };
+      profiles[profileId] = updatedProfile;
+      await ftStore.saveProfiles(profiles);
+      ftChannel?.postMessage({ type: "updated", profileId });
+      return { snap, userDict, profile: updatedProfile, snapshots: allSnaps };
+    },
+
+    async updateSnapshotNote(profileId, snapId, note) {
+      const snap = await ftStore.getSnapshot(profileId, snapId);
+      if (!snap) return null;
+      const updated = ftStripSnapshot({ ...snap, note: String(note || "").trim().slice(0, 200) });
+      await ftKvSet(FT_PREFIX + "snap:" + profileId + ":" + snapId, updated);
+      ftChannel?.postMessage({ type: "updated", profileId });
+      return updated;
+    },
+
+    async deleteSnapshot(profileId, snapId) {
+      const profiles = await ftStore.getProfiles();
+      const profile = profiles[profileId];
+      if (!profile) return;
+      await ftKvDelete(FT_PREFIX + "snap:" + profileId + ":" + snapId);
+      profile.snapshotIds = (profile.snapshotIds || []).filter(id => id !== snapId);
+      const remaining = [];
+      for (const id of profile.snapshotIds) {
+        const snap = await ftStore.getSnapshot(profileId, id);
+        if (snap) remaining.push(snap);
+      }
+      remaining.sort((a, b) => a.at - b.at);
+      profile.snapshotIds = remaining.map(item => item.id);
+      profile.lastSummary = ftSummarizeSnapshots(remaining);
+      profile.updatedAt = remaining.length ? remaining[remaining.length - 1].at : profile.updatedAt;
+      profiles[profileId] = profile;
+      await ftStore.saveProfiles(profiles);
+      ftChannel?.postMessage({ type: "updated", profileId });
+    },
+
+    async deleteProfile(profileId) {
+      const profiles = await ftStore.getProfiles();
+      const profile = profiles[profileId];
+      if (!profile) return;
+      for (const snapId of profile.snapshotIds || []) {
+        await ftKvDelete(FT_PREFIX + "snap:" + profileId + ":" + snapId);
+      }
+      await ftKvDelete(FT_PREFIX + "users:" + profileId);
+      delete profiles[profileId];
+      await ftStore.saveProfiles(profiles);
+      ftChannel?.postMessage({ type: "deleted", profileId });
+    },
+
+    async exportBackup(profileId = null) {
+      const profiles = await ftStore.getProfiles();
+      const selected = profileId ? (profiles[profileId] ? [profiles[profileId]] : []) : Object.values(profiles);
+      const data = {};
+      for (const profile of selected) {
+        const users = await ftStore.getUsers(profile.id);
+        const snapshots = (await ftStore.getAllSnapshots(profile.id)).map(ftStripSnapshot);
+        data[profile.id] = { users, snapshots };
+      }
+      return {
+        format: "instagram-follow-tracker",
+        version: 1,
+        exportedAt: Date.now(),
+        profiles: selected,
+        data,
+      };
+    },
+
+    async importBackup(payload) {
+      if (!payload || payload.format !== "instagram-follow-tracker" || payload.version !== 1 || !Array.isArray(payload.profiles)) {
+        throw new Error("Ge\u00e7ersiz yedek dosyas\u0131 bi\u00e7imi.");
+      }
+      const profiles = await ftStore.getProfiles();
+      let profilesAdded = 0;
+      let profilesUpdated = 0;
+      let snapshotsAdded = 0;
+      let snapshotsSkipped = 0;
+
+      for (const incoming of payload.profiles) {
+        const pid = String(incoming?.id || "").trim();
+        if (!pid) continue;
+        const bundle = payload.data?.[pid] || {};
+        const hadProfile = !!profiles[pid];
+        if (hadProfile) profilesUpdated++;
+        else profilesAdded++;
+
+        const existingUsers = await ftStore.getUsers(pid);
+        const mergedUsers = { ...existingUsers };
+        for (const [uid, record] of Object.entries(bundle.users || {})) {
+          if (!record || typeof record !== "object") continue;
+          const prev = mergedUsers[uid];
+          if (!prev) {
+            mergedUsers[uid] = { ...record };
+          } else {
+            const history = [...(Array.isArray(prev.h) ? prev.h : []), ...(Array.isArray(record.h) ? record.h : [])];
+            const uniqH = [];
+            const seenH = new Set();
+            for (const pair of history.sort((a, b) => (a[0] || 0) - (b[0] || 0))) {
+              const key = pair[0] + "|" + pair[1];
+              if (!seenH.has(key)) {
+                seenH.add(key);
+                uniqH.push(pair);
+              }
+            }
+            mergedUsers[uid] = {
+              ...prev,
+              ...record,
+              ...(uniqH.length ? { h: uniqH.slice(-20) } : {}),
+            };
+          }
+        }
+        await ftStore.saveUsers(pid, mergedUsers);
+
+        const existingIds = new Set(profiles[pid]?.snapshotIds || []);
+        for (const rawSnap of bundle.snapshots || []) {
+          if (!rawSnap?.id) continue;
+          const snap = ftStripSnapshot(rawSnap);
+          if (existingIds.has(snap.id)) {
+            snapshotsSkipped++;
+            continue;
+          }
+          await ftKvSet(FT_PREFIX + "snap:" + pid + ":" + snap.id, snap);
+          existingIds.add(snap.id);
+          snapshotsAdded++;
+        }
+
+        const allSnaps = [];
+        for (const sid of existingIds) {
+          const snap = await ftStore.getSnapshot(pid, sid);
+          if (snap) allSnaps.push(snap);
+        }
+        allSnaps.sort((a, b) => a.at - b.at);
+        const prevNames = new Set([
+          ...(profiles[pid]?.prevUsernames || []),
+          ...(incoming.prevUsernames || []),
+        ]);
+        const latestName = allSnaps.length ? allSnaps[allSnaps.length - 1].username : (incoming.username || profiles[pid]?.username || "");
+        prevNames.delete(latestName);
+        profiles[pid] = {
+          id: pid,
+          username: latestName,
+          fullName: (allSnaps.length ? allSnaps[allSnaps.length - 1].fullName : "") || incoming.fullName || profiles[pid]?.fullName || "",
+          prevUsernames: [...prevNames],
+          snapshotIds: allSnaps.map(item => item.id),
+          updatedAt: allSnaps.length ? allSnaps[allSnaps.length - 1].at : (incoming.updatedAt || Date.now()),
+          lastSummary: ftSummarizeSnapshots(allSnaps),
+        };
+      }
+
+      await ftStore.saveProfiles(profiles);
+      ftChannel?.postMessage({ type: "imported" });
+      return { profilesAdded, profilesUpdated, snapshotsAdded, snapshotsSkipped };
+    },
+  };
+
+  /* ---------- Follow tracker: Instagram API client ---------- */
+
+  const FT_PAGE_SIZE = 50;
+  const FT_DELAY_MIN = 1200;
+  const FT_DELAY_MAX = 2200;
+  const FT_BACKOFF_MS = [15000, 30000, 60000];
+  const FT_LARGE_ACCOUNT_THRESHOLD = 4000;
+
+  function ftApiHeaders() {
+    const cookie = typeof document !== "undefined" && typeof document.cookie === "string" ? document.cookie : "";
+    const csrf = cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/)?.[1] || "";
+    return {
+      "X-IG-App-ID": APP_ID,
+      "X-Requested-With": "XMLHttpRequest",
+      ...(csrf ? { "X-CSRFToken": csrf } : {}),
+    };
+  }
+
+  function ftViewerId() {
+    const cookie = typeof document !== "undefined" && typeof document.cookie === "string" ? document.cookie : "";
+    return cookie.match(/(?:^|;\s*)ds_user_id=(\d+)/)?.[1] || null;
+  }
+
+  async function ftFetchProfileMeta(username) {
+    const clean = String(username || "").trim().replace(/^@+/, "");
+    if (!clean) throw new Error("Ge\u00e7erli bir kullan\u0131c\u0131 ad\u0131 gir.");
+    const response = await fetch("/api/v1/users/web_profile_info/?username=" + encodeURIComponent(clean), {
+      credentials: "include",
+      headers: ftApiHeaders(),
+    });
+    if (response.status === 404) throw new Error("Profil bulunamad\u0131 (@" + clean + ").");
+    if (response.status === 429) throw new Error("Instagram ge\u00e7ici h\u0131z s\u0131n\u0131r\u0131 uygulad\u0131 (429). Birka\u00e7 dakika sonra tekrar dene.");
+    if (response.status === 401 || response.status === 403) {
+      throw new Error("Instagram oturumu do\u011frulanamad\u0131. Giri\u015f yapt\u0131\u011f\u0131ndan emin olup sayfay\u0131 yenile.");
+    }
+    if (!response.ok) throw new Error("Profil bilgisi al\u0131namad\u0131 (HTTP " + response.status + ").");
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (error) {
+      throw new Error("Instagram beklenmeyen bir yan\u0131t d\u00f6nd\u00fcrd\u00fc. Oturumunu kontrol et.");
+    }
+    const user = data?.data?.user;
+    if (!user?.id) throw new Error("Profil bulunamad\u0131 (@" + clean + ").");
+    const viewerId = ftViewerId();
+    const id = String(user.id);
+    const isPrivate = !!user.is_private;
+    const followedByViewer = !!user.followed_by_viewer;
+    const isOwn = !!viewerId && id === viewerId;
+    return {
+      id,
+      username: user.username || clean,
+      fullName: user.full_name || "",
+      isPrivate,
+      followedByViewer,
+      followsViewer: !!user.follows_viewer,
+      blockedByViewer: !!user.blocked_by_viewer,
+      isOwn,
+      canAccess: !isPrivate || followedByViewer || isOwn,
+      reportedFollowers: typeof user.edge_followed_by?.count === "number" ? user.edge_followed_by.count : null,
+      reportedFollowing: typeof user.edge_follow?.count === "number" ? user.edge_follow.count : null,
+      pic: user.profile_pic_url_hd || user.profile_pic_url || "",
+    };
+  }
+
+  function ftCreateScanController(tab, onProgress, options = {}) {
+    let paused = false;
+    let cancelled = false;
+    let resumeResolvers = [];
+    const notify = info => {
+      try {
+        onProgress?.(info);
+      } catch (ignored) {}
+    };
+    const waitTick = ms => options.fast ? Promise.resolve() : waitIn(tab, ms);
+    const controller = {
+      get paused() { return paused; },
+      get cancelled() { return cancelled; },
+      delayRange: options.delayRange || [FT_DELAY_MIN, FT_DELAY_MAX],
+      backoffSchedule: options.backoffSchedule || FT_BACKOFF_MS,
+      notify,
+      pause() {
+        paused = true;
+      },
+      resume() {
+        if (!paused) return;
+        paused = false;
+        const waiting = resumeResolvers;
+        resumeResolvers = [];
+        for (const resolve of waiting) resolve();
+      },
+      cancel() {
+        cancelled = true;
+        controller.resume();
+      },
+      async waitIfPaused(contextInfo) {
+        if (cancelled) throw new Error("Tarama kullan\u0131c\u0131 taraf\u0131ndan iptal edildi.");
+        if (!paused) return;
+        notify({ ...contextInfo, paused: true, message: "Tarama duraklat\u0131ld\u0131. Devam etmek i\u00e7in Devam Et'e t\u0131kla." });
+        await new Promise(resolve => resumeResolvers.push(resolve));
+        if (cancelled) throw new Error("Tarama kullan\u0131c\u0131 taraf\u0131ndan iptal edildi.");
+      },
+      async sleep(ms, contextInfo, countdownLabel) {
+        const total = Math.max(0, Math.round(ms));
+        if (!total) return;
+        if (options.fast) {
+          if (cancelled) throw new Error("Tarama kullan\u0131c\u0131 taraf\u0131ndan iptal edildi.");
+          return;
+        }
+        const step = 250;
+        let remaining = total;
+        let lastSec = -1;
+        while (remaining > 0) {
+          await controller.waitIfPaused(contextInfo);
+          if (countdownLabel) {
+            const sec = Math.ceil(remaining / 1000);
+            if (sec !== lastSec) {
+              lastSec = sec;
+              notify({ ...contextInfo, message: countdownLabel + " (" + sec + " sn bekleniyor...)" });
+            }
+          }
+          const chunk = Math.min(step, remaining);
+          await waitTick(chunk);
+          remaining -= chunk;
+          if (cancelled) throw new Error("Tarama kullan\u0131c\u0131 taraf\u0131ndan iptal edildi.");
+        }
+      },
+    };
+    return controller;
+  }
+
+  async function ftFetchFriendshipList(userId, kind, expected, controller, state) {
+    const label = kind === "followers" ? "Takip\u00e7iler" : "Takip edilenler";
+    const listState = state || {
+      usersMap: new Map(),
+      nextMaxId: null,
+      page: 0,
+      seenCursors: new Set(),
+      done: false,
+    };
+
+    while (!listState.done) {
+      const progressBase = { phase: kind, fetched: listState.usersMap.size, expected, page: listState.page + 1 };
+      await controller.waitIfPaused(progressBase);
+      controller.notify({
+        ...progressBase,
+        message: label + " al\u0131n\u0131yor: " + listState.usersMap.size +
+          (typeof expected === "number" ? " / ~" + expected : "") + " (Sayfa " + (listState.page + 1) + ")...",
+      });
+
+      const url = "/api/v1/friendships/" + encodeURIComponent(userId) + "/" + kind + "/?count=" + FT_PAGE_SIZE +
+        (kind === "followers" ? "&search_surface=follow_list_page" : "") +
+        (listState.nextMaxId ? "&max_id=" + encodeURIComponent(listState.nextMaxId) : "");
+
+      let data = null;
+      let lastError = null;
+      for (let attempt = 0; attempt <= controller.backoffSchedule.length; attempt++) {
+        await controller.waitIfPaused(progressBase);
+        let response = null;
+        try {
+          response = await fetch(url, { credentials: "include", headers: ftApiHeaders() });
+        } catch (networkError) {
+          lastError = new Error("A\u011f hatas\u0131: Instagram'a ula\u015f\u0131lamad\u0131.");
+          if (attempt < controller.backoffSchedule.length) {
+            await controller.sleep(controller.backoffSchedule[attempt], progressBase, "A\u011f hatas\u0131, yeniden deneniyor");
+            continue;
+          }
+          break;
+        }
+
+        if (response.status === 401 || response.status === 403) {
+          throw new Error("Instagram eri\u015fimi reddetti (HTTP " + response.status + "). Oturumunu yenileyip tekrar dene.");
+        }
+        if (response.status === 429 || response.status >= 500) {
+          lastError = new Error(response.status === 429
+            ? "Instagram h\u0131z s\u0131n\u0131r\u0131na tak\u0131ld\u0131 (429). Biraz bekleyip kald\u0131\u011f\u0131 yerden devam edebilirsin."
+            : "Instagram sunucu hatas\u0131 (HTTP " + response.status + ").");
+          if (attempt < controller.backoffSchedule.length) {
+            const reason = response.status === 429 ? "Instagram h\u0131z s\u0131n\u0131r\u0131 (429)" : "Sunucu hatas\u0131 (" + response.status + ")";
+            await controller.sleep(controller.backoffSchedule[attempt], progressBase, reason);
+            continue;
+          }
+          break;
+        }
+        if (!response.ok) {
+          throw new Error(label + " listesi al\u0131namad\u0131 (HTTP " + response.status + ").");
+        }
+        try {
+          data = await response.json();
+        } catch (parseError) {
+          throw new Error("Instagram ge\u00e7erli veri d\u00f6nd\u00fcrmedi (oturum sona ermi\u015f olabilir).");
+        }
+        if (!Array.isArray(data?.users)) {
+          throw new Error(label + " listesi yan\u0131t\u0131 beklenmeyen bi\u00e7imde.");
+        }
+        lastError = null;
+        break;
+      }
+
+      if (lastError) throw lastError;
+
+      listState.page++;
+      for (const user of data.users) {
+        const id = String(user?.pk ?? user?.id ?? "").trim();
+        if (!id) continue;
+        listState.usersMap.set(id, {
+          pk: id,
+          username: user.username || "",
+          full_name: user.full_name || "",
+          is_private: !!user.is_private,
+          is_verified: !!user.is_verified,
+          profile_pic_url: user.profile_pic_url || "",
+        });
+      }
+
+      const nextCursor = data.next_max_id ? String(data.next_max_id) : null;
+      if (!nextCursor || listState.seenCursors.has(nextCursor)) {
+        listState.nextMaxId = null;
+        listState.done = true;
+      } else {
+        listState.seenCursors.add(nextCursor);
+        listState.nextMaxId = nextCursor;
+        const [minDelay, maxDelay] = controller.delayRange;
+        const jitter = minDelay + Math.floor(Math.random() * Math.max(1, maxDelay - minDelay));
+        await controller.sleep(jitter, { phase: kind, fetched: listState.usersMap.size, expected, page: listState.page });
+      }
+    }
+
+    return listState;
+  }
+
+  /* Runs a complete followers + following scan for username. On interruption or rate-limit failure,
+     attaches resumeContext to the thrown error so the caller can continue from the last cursor. */
+  async function ftScanProfile(username, controller, resumeContext = null) {
+    const ctx = resumeContext || {
+      meta: null,
+      followers: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), done: false },
+      following: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), done: false },
+    };
+    try {
+      if (!ctx.meta) {
+        controller.notify({ phase: "meta", fetched: 0, expected: null, page: 0, message: "Profil bilgisi al\u0131n\u0131yor..." });
+        ctx.meta = await ftFetchProfileMeta(username);
+        if (!ctx.meta.canAccess) {
+          throw new Error("Bu hesap gizli ve takip etmiyorsun; takip\u00e7i/takip listesi al\u0131namaz.");
+        }
+      }
+      if (!ctx.followers.done) {
+        await ftFetchFriendshipList(ctx.meta.id, "followers", ctx.meta.reportedFollowers, controller, ctx.followers);
+      }
+      if (!ctx.following.done) {
+        const [minDelay] = controller.delayRange;
+        await controller.sleep(minDelay, { phase: "following", fetched: ctx.following.usersMap.size, expected: ctx.meta.reportedFollowing, page: ctx.following.page });
+        await ftFetchFriendshipList(ctx.meta.id, "following", ctx.meta.reportedFollowing, controller, ctx.following);
+      }
+      const followersUsers = [...ctx.followers.usersMap.values()];
+      const followingUsers = [...ctx.following.usersMap.values()];
+      const quality = ftDetectSnapshotQuality(
+        { followers: ctx.meta.reportedFollowers, following: ctx.meta.reportedFollowing },
+        { followers: followersUsers.length, following: followingUsers.length },
+        false,
+        null
+      );
+      const sessionPics = new Map();
+      for (const user of [...followersUsers, ...followingUsers]) {
+        if (user.profile_pic_url) sessionPics.set(user.pk, user.profile_pic_url);
+      }
+      return { meta: ctx.meta, followersUsers, followingUsers, quality, sessionPics };
+    } catch (error) {
+      error.resumeContext = ctx.meta ? ctx : null;
+      error.cancelled = controller.cancelled;
+      throw error;
+    }
+  }
+
+  /* On-demand single-account probe to distinguish an active account from a deactivated, deleted,
+     renamed or blocking account without sending bulk requests. */
+  async function ftCheckAccountStatus(username, isOwnProfile = false) {
+    const clean = String(username || "").trim().replace(/^@+/, "");
+    if (!clean) return { status: "error", label: "Kontrol edilemedi", detail: "Ge\u00e7erli kullan\u0131c\u0131 ad\u0131 yok." };
+    try {
+      const response = await fetch("/api/v1/users/web_profile_info/?username=" + encodeURIComponent(clean), {
+        credentials: "include",
+        headers: ftApiHeaders(),
+      });
+      if (response.status === 404) {
+        return {
+          status: "missing",
+          label: "Hesap bulunamad\u0131",
+          detail: "Hesap dondurulmu\u015f, silinmi\u015f, kullan\u0131c\u0131 ad\u0131 de\u011fi\u015fmi\u015f veya seni engellemi\u015f olabilir.",
+        };
+      }
+      if (response.status === 429) {
+        return { status: "rate_limited", label: "H\u0131z s\u0131n\u0131r\u0131 (429)", detail: "Biraz sonra tekrar dene." };
+      }
+      if (!response.ok) {
+        return { status: "error", label: "Kontrol hatas\u0131 (" + response.status + ")", detail: "Profil sorgulanamad\u0131." };
+      }
+      const data = await response.json();
+      const user = data?.data?.user;
+      if (!user?.id) {
+        return {
+          status: "missing",
+          label: "Hesap bulunamad\u0131",
+          detail: "Hesap dondurulmu\u015f, silinmi\u015f, kullan\u0131c\u0131 ad\u0131 de\u011fi\u015fmi\u015f veya seni engellemi\u015f olabilir.",
+        };
+      }
+      const hints = [];
+      if (isOwnProfile) {
+        if (user.blocked_by_viewer) hints.push("sen engellemi\u015fsin");
+        else {
+          hints.push(user.followed_by_viewer ? "sen takip ediyorsun" : "sen takip etmiyorsun");
+          hints.push(user.follows_viewer ? "seni takip ediyor" : "seni takip etmiyor");
+        }
+      } else {
+        hints.push(user.is_private ? "gizli hesap" : "a\u00e7\u0131k hesap");
+      }
+      return {
+        status: "active",
+        label: "Hesap aktif",
+        detail: "Hesap h\u00e2l\u00e2 a\u00e7\u0131k (" + hints.join(", ") + ").",
+        user: {
+          id: String(user.id),
+          username: user.username || clean,
+          fullName: user.full_name || "",
+          isPrivate: !!user.is_private,
+        },
+      };
+    } catch (error) {
+      return { status: "error", label: "Ba\u011flant\u0131 hatas\u0131", detail: "Instagram'a ula\u015f\u0131lamad\u0131." };
+    }
+  }
+
+  /* ---------- Follow tracker: UI ---------- */
+
+  const FT_CSS = [
+    "*{box-sizing:border-box}",
+    "body{margin:0;background:#101114;color:#e5e7eb;font:14px/1.45 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}",
+    "a{color:#8ab4f8;text-decoration:none}",
+    "a:hover{text-decoration:underline}",
+    "main{max-width:1240px;margin:0 auto;padding:24px 24px 80px}",
+    ".ft-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px;margin-bottom:20px}",
+    ".ft-title-group{display:flex;flex-direction:column;gap:4px;min-width:0}",
+    ".ft-crumb{font-size:13px;color:#9ca3af;display:inline-flex;align-items:center;gap:6px;cursor:pointer;width:max-content}",
+    ".ft-crumb:hover{color:#fff}",
+    "h1{margin:0;font-size:22px;font-weight:700;color:#fff;display:flex;align-items:center;flex-wrap:wrap;gap:10px}",
+    "h1 .ft-sub{font-size:14px;font-weight:400;color:#9ca3af}",
+    ".ft-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}",
+    ".ft-btn{appearance:none;border:1px solid #2b2f38;background:#1a1d24;color:#e5e7eb;border-radius:10px;padding:8px 14px;font:600 13px/1 inherit;cursor:pointer;display:inline-flex;align-items:center;gap:6px;transition:background .15s,border-color .15s,opacity .15s}",
+    ".ft-btn:hover:not(:disabled){background:#242933;border-color:#3d4452}",
+    ".ft-btn:disabled{opacity:.45;cursor:not-allowed}",
+    ".ft-btn.primary{background:#2563eb;border-color:#2563eb;color:#fff}",
+    ".ft-btn.primary:hover:not(:disabled){background:#1d4ed8;border-color:#1d4ed8}",
+    ".ft-btn.danger{color:#fca5a5;border-color:rgba(248,113,113,.32);background:rgba(248,113,113,.08)}",
+    ".ft-btn.danger:hover:not(:disabled){background:rgba(248,113,113,.16)}",
+    ".ft-btn.sm{padding:5px 10px;font-size:12px;border-radius:8px}",
+    ".ft-input,.ft-select{background:#181b21;border:1px solid #2d323c;color:#f3f4f6;border-radius:10px;padding:8px 12px;font:13px inherit;outline:none}",
+    ".ft-input:focus,.ft-select:focus{border-color:#60a5fa}",
+    ".ft-banner{border-radius:12px;padding:12px 16px;margin-bottom:12px;border:1px solid #2a2f3a;background:#171a21;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}",
+    ".ft-banner.critical{background:rgba(255,77,109,.12);border-color:rgba(255,77,109,.4);color:#ffd0da}",
+    ".ft-banner.danger{background:rgba(255,90,95,.12);border-color:rgba(255,90,95,.36);color:#ffd5d6}",
+    ".ft-banner.warn{background:rgba(245,176,65,.12);border-color:rgba(245,176,65,.36);color:#fde6b4}",
+    ".ft-banner.good{background:rgba(52,211,153,.1);border-color:rgba(52,211,153,.32);color:#bbf7d0}",
+    ".ft-banner.info{background:rgba(96,165,250,.11);border-color:rgba(96,165,250,.32);color:#dbeafe}",
+    ".ft-banner-body{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}",
+    ".ft-banner-title{font-weight:700;font-size:14px}",
+    ".ft-banner-desc{font-size:12.5px;opacity:.9}",
+    ".ft-banner-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}",
+    ".ft-progress-bar{width:100%;height:7px;background:#262b36;border-radius:999px;overflow:hidden;margin-top:6px}",
+    ".ft-progress-fill{height:100%;background:linear-gradient(90deg,#3b82f6,#60a5fa);border-radius:999px;transition:width .25s ease}",
+    ".ft-compare{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 14px;background:#161920;border:1px solid #262b35;border-radius:12px;margin-bottom:14px}",
+    ".ft-compare label{font-size:12px;color:#9ca3af;font-weight:600}",
+    ".ft-compare select{max-width:340px}",
+    ".ft-compare .ft-arrow{color:#6b7280;font-weight:700;padding:0 2px}",
+    ".ft-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:18px}",
+    ".ft-kpi{background:#161920;border:1px solid #262b35;border-radius:12px;padding:14px 16px;cursor:pointer;transition:border-color .15s,background .15s}",
+    ".ft-kpi:hover{background:#1c2029;border-color:#3c4352}",
+    ".ft-kpi.active{border-color:#60a5fa;background:#192130}",
+    ".ft-kpi-label{font-size:12px;color:#9ca3af;font-weight:600;margin-bottom:6px}",
+    ".ft-kpi-val{font-size:24px;font-weight:700;color:#fff;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}",
+    ".ft-kpi-sub{font-size:12px;color:#9ca3af;margin-top:4px}",
+    ".ft-delta{font-size:12px;font-weight:700;padding:2px 7px;border-radius:999px}",
+    ".ft-delta.pos{background:rgba(52,211,153,.15);color:#34d399}",
+    ".ft-delta.neg{background:rgba(255,90,95,.16);color:#ff6b70}",
+    ".ft-delta.zero{background:rgba(156,163,175,.14);color:#9ca3af}",
+    ".ft-tabs{display:flex;flex-wrap:wrap;gap:6px;border-bottom:1px solid #252932;padding-bottom:10px;margin-bottom:14px}",
+    ".ft-tab{appearance:none;border:1px solid transparent;background:transparent;color:#9ca3af;border-radius:999px;padding:7px 13px;font:600 13px/1 inherit;cursor:pointer;display:inline-flex;align-items:center;gap:6px}",
+    ".ft-tab:hover{color:#fff;background:#1b1f27}",
+    ".ft-tab.active{background:#2563eb;color:#fff}",
+    ".ft-tab .ft-badge-num{font-size:11px;padding:1px 6px;border-radius:999px;background:rgba(255,255,255,.12)}",
+    ".ft-tab.active .ft-badge-num{background:rgba(255,255,255,.22)}",
+    ".ft-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:12px}",
+    ".ft-toolbar .ft-search{flex:1;min-width:220px}",
+    ".ft-chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}",
+    ".ft-chip{appearance:none;border:1px solid #2c313c;background:#171a21;color:#cbd5e1;border-radius:999px;padding:5px 11px;font:600 12px/1.2 inherit;cursor:pointer;display:inline-flex;align-items:center;gap:5px}",
+    ".ft-chip:hover{background:#222733;color:#fff}",
+    ".ft-chip.active{border-color:#60a5fa;background:rgba(59,130,246,.2);color:#fff}",
+    ".ft-chip.critical{border-color:rgba(255,77,109,.45);color:#fda4af}",
+    ".ft-chip.critical.active{background:rgba(255,77,109,.25);color:#fff}",
+    ".ft-chip.danger{border-color:rgba(255,90,95,.42);color:#fca5a5}",
+    ".ft-chip.danger.active{background:rgba(255,90,95,.24);color:#fff}",
+    ".ft-chip.warn{border-color:rgba(245,176,65,.4);color:#fcd34d}",
+    ".ft-chip.warn.active{background:rgba(245,176,65,.22);color:#fff}",
+    ".ft-chip.good{border-color:rgba(52,211,153,.38);color:#6ee7b7}",
+    ".ft-chip.good.active{background:rgba(52,211,153,.2);color:#fff}",
+    ".ft-group-title{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#9ca3af;margin:18px 0 8px;display:flex;align-items:center;gap:8px}",
+    ".ft-list{display:flex;flex-direction:column;gap:6px}",
+    ".ft-row{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:11px;background:#161920;border:1px solid #222630;transition:background .12s,border-color .12s}",
+    ".ft-row:hover{background:#1c202a;border-color:#323846}",
+    ".ft-avatar{width:40px;height:40px;border-radius:50%;flex:none;display:grid;place-items:center;font-weight:700;font-size:14px;color:#fff;overflow:hidden;position:relative;user-select:none}",
+    ".ft-avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}",
+    ".ft-user-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}",
+    ".ft-user-top{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}",
+    ".ft-uname{font-weight:700;color:#fff;font-size:14px}",
+    ".ft-fname{color:#9ca3af;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:280px}",
+    ".ft-user-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px;color:#9ca3af}",
+    ".ft-tag{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:600;white-space:nowrap}",
+    ".ft-tag.critical{background:rgba(255,77,109,.18);color:#ff7b93}",
+    ".ft-tag.danger{background:rgba(255,90,95,.18);color:#ff7b80}",
+    ".ft-tag.warn{background:rgba(245,176,65,.18);color:#fbbf24}",
+    ".ft-tag.info{background:rgba(96,165,250,.18);color:#93c5fd}",
+    ".ft-tag.good{background:rgba(52,211,153,.16);color:#34d399}",
+    ".ft-tag.muted{background:rgba(156,163,175,.15);color:#cbd5e1}",
+    ".ft-row-actions{display:flex;align-items:center;gap:6px;flex:none;flex-wrap:wrap;justify-content:flex-end}",
+    ".ft-check-res{font-size:12px;padding:3px 9px;border-radius:8px;max-width:300px}",
+    ".ft-check-res.active{background:rgba(52,211,153,.14);color:#6ee7b7}",
+    ".ft-check-res.missing{background:rgba(255,77,109,.15);color:#fda4af}",
+    ".ft-check-res.error{background:rgba(245,176,65,.14);color:#fcd34d}",
+    ".ft-more{margin:16px auto 0;display:block}",
+    ".ft-empty{padding:44px 18px;text-align:center;color:#9ca3af;background:#161920;border:1px dashed #2b303c;border-radius:14px}",
+    ".ft-empty h3{margin:0 0 8px;color:#fff;font-size:17px}",
+    ".ft-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px}",
+    ".ft-card{background:#161920;border:1px solid #262b35;border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:12px}",
+    ".ft-card-head{display:flex;align-items:center;gap:12px}",
+    ".ft-card-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}",
+    ".ft-stat-mini{background:#11141a;border-radius:9px;padding:8px 10px}",
+    ".ft-stat-mini .k{font-size:11px;color:#9ca3af}",
+    ".ft-stat-mini .v{font-size:15px;font-weight:700;color:#fff;margin-top:2px}",
+    ".ft-table-wrap{overflow-x:auto;border:1px solid #262b35;border-radius:12px;background:#161920}",
+    "table.ft-table{width:100%;border-collapse:collapse;font-size:13px}",
+    ".ft-table th,.ft-table td{padding:10px 12px;border-bottom:1px solid #232732;text-align:left;vertical-align:middle}",
+    ".ft-table th{color:#9ca3af;font-size:12px;font-weight:600;background:#13161c;white-space:nowrap}",
+    ".ft-table tr:last-child td{border-bottom:none}",
+    ".ft-table tr.selected{background:rgba(37,99,235,.12)}",
+    ".ft-modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.68);z-index:9999;display:grid;place-items:center;padding:18px}",
+    ".ft-modal{width:min(640px,100%);max-height:85vh;background:#161920;border:1px solid #2c3240;border-radius:16px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.6)}",
+    ".ft-modal-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 18px;border-bottom:1px solid #262b35}",
+    ".ft-modal-body{padding:16px 18px;overflow:auto;display:flex;flex-direction:column;gap:12px}",
+    ".ft-tl-item{display:flex;gap:12px;padding:10px 12px;border-radius:10px;background:#11141a;border:1px solid #232732}",
+    ".ft-tl-date{font-size:12px;color:#9ca3af;white-space:nowrap;min-width:128px}",
+    ".ft-tl-body{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}",
+    ".ft-toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:#1f2937;color:#fff;border:1px solid #374151;padding:10px 16px;border-radius:999px;font-size:13px;z-index:10000;box-shadow:0 10px 30px rgba(0,0,0,.45)}",
+  ].join("");
+
+  const FT_PAGE_LIMIT = 150;
+
+  function ftFormatDateTime(ts) {
+    if (!ts) return "-";
+    try {
+      return new Date(ts).toLocaleString("tr-TR", {
+        day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
+      });
+    } catch (ignored) {
+      return new Date(ts).toLocaleString();
+    }
+  }
+
+  function ftFormatShortDate(ts) {
+    if (!ts) return "-";
+    try {
+      return new Date(ts).toLocaleDateString("tr-TR", { day: "2-digit", month: "short", year: "numeric" });
+    } catch (ignored) {
+      return new Date(ts).toLocaleDateString();
+    }
+  }
+
+  function ftFormatDelta(n) {
+    if (n === null || n === undefined) return "";
+    return n > 0 ? "+" + n : String(n);
+  }
+
+  function ftAvatarHue(seed) {
+    let hash = 0;
+    const text = String(seed || "u");
+    for (let i = 0; i < text.length; i++) hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
+    return Math.abs(hash) % 360;
+  }
+
+  function ftMakeAvatar(doc, id, username, sessionPic) {
+    const box = doc.createElement("div");
+    box.className = "ft-avatar";
+    const hue = ftAvatarHue(id || username);
+    box.style.background = "hsl(" + hue + ",48%,36%)";
+    const initial = (username || id || "?").replace(/^@/, "").slice(0, 2).toUpperCase();
+    box.textContent = initial;
+    if (sessionPic) {
+      const img = doc.createElement("img");
+      img.loading = "lazy";
+      img.decoding = "async";
+      img.alt = "";
+      img.src = sessionPic;
+      img.addEventListener("error", () => img.remove());
+      box.append(img);
+    }
+    return box;
+  }
+
+  function ftShowToast(doc, message) {
+    const old = doc.querySelector(".ft-toast");
+    if (old) old.remove();
+    const note = doc.createElement("div");
+    note.className = "ft-toast";
+    note.textContent = message;
+    doc.body.append(note);
+    setTimeout(() => note.remove(), 3200);
+  }
+
+  function ftDownloadText(tab, content, filename, mime) {
+    const blob = new Blob([content], { type: mime });
+    saveBlob(tab, blob, filename);
+  }
+
+  function ftOpenBackupImport(doc, onDone) {
+    const input = doc.createElement("input");
+    input.type = "file";
+    input.accept = ".json,application/json";
+    input.style.display = "none";
+    input.addEventListener("change", async () => {
+      const file = input.files?.[0];
+      input.remove();
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        const result = await ftStore.importBackup(parsed);
+        ftShowToast(doc, "Yedek y\u00fcklendi: " + result.snapshotsAdded + " yeni kay\u0131t eklendi" +
+          (result.snapshotsSkipped ? " (" + result.snapshotsSkipped + " mevcut kay\u0131t atland\u0131)" : "") + ".");
+        onDone?.();
+      } catch (error) {
+        ftShowToast(doc, error.message || "Yedek dosyas\u0131 okunamad\u0131.");
+      }
+    });
+    doc.body.append(input);
+    input.click();
+  }
+
+  function ftPrepareDocument(tab, title) {
+    const doc = tab.document;
+    doc.title = title;
+    doc.body.removeAttribute("style");
+    doc.body.textContent = "";
+    if (!doc.head.querySelector("style[data-ft]")) {
+      const style = doc.createElement("style");
+      style.dataset.ft = "1";
+      style.textContent = FT_CSS;
+      doc.head.append(style);
+    }
+    const main = doc.createElement("main");
+    doc.body.append(main);
+    return { doc, main };
+  }
+
+  function ftOpenUserModal(doc, { userId, user, snapshots, sessionPic, isOwnProfile }) {
+    const existing = doc.querySelector(".ft-modal-bg");
+    if (existing) existing.remove();
+    const timeline = ftBuildUserTimeline(userId, snapshots, user);
+    const uname = user?.u || String(userId);
+    const fname = user?.n || "";
+
+    const bg = doc.createElement("div");
+    bg.className = "ft-modal-bg";
+    const modal = doc.createElement("div");
+    modal.className = "ft-modal";
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-label", "@" + uname + " tarih\u00e7esi");
+
+    const head = doc.createElement("div");
+    head.className = "ft-modal-head";
+    const titleWrap = doc.createElement("div");
+    titleWrap.style.cssText = "display:flex;align-items:center;gap:12px;min-width:0";
+    titleWrap.append(ftMakeAvatar(doc, userId, uname, sessionPic));
+    const nameBox = doc.createElement("div");
+    nameBox.style.cssText = "min-width:0";
+    const titleLine = doc.createElement("div");
+    titleLine.style.cssText = "font-weight:700;font-size:16px;color:#fff;display:flex;align-items:center;gap:8px;flex-wrap:wrap";
+    const profileLink = doc.createElement("a");
+    profileLink.href = "https://www.instagram.com/" + encodeURIComponent(uname) + "/";
+    profileLink.target = "_blank";
+    profileLink.rel = "noopener";
+    profileLink.textContent = "@" + uname + " \u2197";
+    const stateTag = doc.createElement("span");
+    const stateTone = timeline.currentState === "M" ? "good" : timeline.currentState === "O" ? "danger" : timeline.currentState === "I" ? "info" : "muted";
+    stateTag.className = "ft-tag " + stateTone;
+    stateTag.textContent = FT_STATE_LABEL[timeline.currentState] || timeline.currentState;
+    titleLine.append(profileLink, stateTag);
+    const subLine = doc.createElement("div");
+    subLine.style.cssText = "font-size:12.5px;color:#9ca3af;margin-top:2px";
+    subLine.textContent = (fname ? fname + " \u00b7 " : "") + "ID: " + userId;
+    nameBox.append(titleLine, subLine);
+    titleWrap.append(nameBox);
+
+    const closeBtn = doc.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "ft-btn sm";
+    closeBtn.textContent = "Kapat";
+    head.append(titleWrap, closeBtn);
+
+    const body = doc.createElement("div");
+    body.className = "ft-modal-body";
+
+    if (Array.isArray(user?.h) && user.h.length) {
+      const oldNames = doc.createElement("div");
+      oldNames.className = "ft-banner info";
+      oldNames.style.marginBottom = "0";
+      const oldBody = doc.createElement("div");
+      oldBody.className = "ft-banner-body";
+      const oldTitle = doc.createElement("div");
+      oldTitle.className = "ft-banner-title";
+      oldTitle.textContent = "Bilinen eski kullan\u0131c\u0131 adlar\u0131";
+      const oldDesc = doc.createElement("div");
+      oldDesc.className = "ft-banner-desc";
+      oldDesc.textContent = user.h.map(([at, oldU]) => "@" + oldU + " (" + ftFormatShortDate(at) + ")").join(" \u2022 ");
+      oldBody.append(oldTitle, oldDesc);
+      oldNames.append(oldBody);
+      body.append(oldNames);
+    }
+
+    const probeRow = doc.createElement("div");
+    probeRow.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap";
+    const probeBtn = doc.createElement("button");
+    probeBtn.type = "button";
+    probeBtn.className = "ft-btn sm";
+    probeBtn.textContent = "Hesap durumunu kontrol et";
+    const probeOut = doc.createElement("span");
+    probeOut.style.cssText = "font-size:12.5px;color:#9ca3af";
+    probeBtn.addEventListener("click", async () => {
+      probeBtn.disabled = true;
+      probeBtn.textContent = "Kontrol ediliyor...";
+      const res = await ftCheckAccountStatus(uname, isOwnProfile);
+      probeBtn.disabled = false;
+      probeBtn.textContent = "Tekrar kontrol et";
+      probeOut.className = "ft-check-res " + (res.status === "active" ? "active" : res.status === "missing" ? "missing" : "error");
+      probeOut.textContent = res.label + " \u2014 " + res.detail;
+    });
+    probeRow.append(probeBtn, probeOut);
+    body.append(probeRow);
+
+    const tlHeading = doc.createElement("div");
+    tlHeading.className = "ft-group-title";
+    tlHeading.style.marginTop = "4px";
+    tlHeading.textContent = "Kay\u0131t Ge\u00e7mi\u015fi (" + timeline.events.length + " olay)";
+    body.append(tlHeading);
+
+    if (!timeline.events.length) {
+      const empty = doc.createElement("div");
+      empty.className = "ft-empty";
+      empty.textContent = "Bu hesap i\u00e7in kay\u0131tl\u0131 bir olay bulunamad\u0131.";
+      body.append(empty);
+    } else {
+      for (const event of [...timeline.events].reverse()) {
+        const item = doc.createElement("div");
+        item.className = "ft-tl-item";
+        const dateEl = doc.createElement("div");
+        dateEl.className = "ft-tl-date";
+        dateEl.textContent = ftFormatDateTime(event.at);
+        const evBody = doc.createElement("div");
+        evBody.className = "ft-tl-body";
+        const tag = doc.createElement("span");
+        const desc = doc.createElement("div");
+        desc.style.cssText = "font-size:12.5px;color:#cbd5e1";
+        if (event.type === "username") {
+          tag.className = "ft-tag info";
+          tag.textContent = "Kullan\u0131c\u0131 ad\u0131 de\u011fi\u015fti";
+          desc.textContent = "@" + event.from + " \u2192 @" + event.to;
+        } else if (event.type === "initial") {
+          tag.className = "ft-tag muted";
+          tag.textContent = "\u0130lk g\u00f6r\u00fclme: " + (FT_STATE_LABEL[event.to] || event.to);
+          desc.textContent = "Bu profilde ilk kez kaydedildi.";
+        } else {
+          tag.className = "ft-tag " + (event.meta?.tone || "muted");
+          tag.textContent = event.meta?.label || (event.from + " \u2192 " + event.to);
+          desc.textContent = event.meta?.detail || "";
+        }
+        evBody.append(tag, desc);
+        item.append(dateEl, evBody);
+        body.append(item);
+      }
+    }
+
+    modal.append(head, body);
+    bg.append(modal);
+
+    const close = () => {
+      bg.remove();
+      doc.removeEventListener("keydown", onEsc, true);
+    };
+    const onEsc = event => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        close();
+      }
+    };
+    closeBtn.addEventListener("click", close);
+    bg.addEventListener("click", event => {
+      if (event.target === bg) close();
+    });
+    doc.addEventListener("keydown", onEsc, true);
+    doc.body.append(bg);
+  }
+
+  /* Navigates inside the same Follow Tracker tab (updating hash in userscript mode so browser
+     Back/Forward works naturally). */
+  function ftNavigateInTab(tab, ref) {
+    if (AUTO_START && tab === window && location.pathname === "/robots.txt") {
+      const targetHash = "#instagram-downloader/follows" + (ref ? "/" + ref : "");
+      if (location.hash !== targetHash) location.hash = targetHash;
+      else showFollowTracker(tab, ref);
+      return;
+    }
+    showFollowTracker(tab, ref);
+  }
+
+  async function ftRenderDashboard(tab) {
+    const { doc, main } = ftPrepareDocument(tab, "Takip ve Takip\u00e7i Takibi");
+    let disposed = false;
+    const onDashMsg = () => {
+      if (!disposed) showFollowTracker(tab, null);
+    };
+    const dispose = () => {
+      disposed = true;
+      ftChannel?.removeEventListener("message", onDashMsg);
+      tab.removeEventListener("beforeunload", dispose);
+    };
+    tab.__ftCleanup = dispose;
+    ftChannel?.addEventListener("message", onDashMsg);
+    tab.addEventListener("beforeunload", dispose);
+
+    const profilesObj = await ftStore.getProfiles();
+    if (disposed) return;
+    const profiles = Object.values(profilesObj).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+
+    const top = doc.createElement("div");
+    top.className = "ft-top";
+    const titleGroup = doc.createElement("div");
+    titleGroup.className = "ft-title-group";
+    const h1 = doc.createElement("h1");
+    h1.textContent = "Takip ve Takip\u00e7i Takibi";
+    const sub = doc.createElement("span");
+    sub.className = "ft-sub";
+    sub.textContent = profiles.length ? profiles.length + " profil izleniyor" : "Hen\u00fcz izlenen profil yok";
+    h1.append(sub);
+    titleGroup.append(h1);
+
+    const actions = doc.createElement("div");
+    actions.className = "ft-actions";
+    const form = doc.createElement("form");
+    form.style.cssText = "display:flex;gap:6px;align-items:center";
+    const input = doc.createElement("input");
+    input.type = "text";
+    input.className = "ft-input";
+    input.placeholder = "@kullanici_adi";
+    input.setAttribute("aria-label", "Kullan\u0131c\u0131 ad\u0131");
+    const goBtn = doc.createElement("button");
+    goBtn.type = "submit";
+    goBtn.className = "ft-btn primary";
+    goBtn.textContent = "Profili A\u00e7";
+    form.append(input, goBtn);
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      const uname = input.value.trim().replace(/^@+/, "");
+      if (!/^[A-Za-z0-9._]+$/.test(uname)) {
+        ftShowToast(doc, "Ge\u00e7erli bir Instagram kullan\u0131c\u0131 ad\u0131 gir.");
+        return;
+      }
+      ftNavigateInTab(tab, uname);
+    });
+
+    const exportBtn = doc.createElement("button");
+    exportBtn.type = "button";
+    exportBtn.className = "ft-btn";
+    exportBtn.textContent = "T\u00fcm Yedek (JSON)";
+    exportBtn.disabled = !profiles.length;
+    exportBtn.addEventListener("click", async () => {
+      const backup = await ftStore.exportBackup(null);
+      ftDownloadText(tab, JSON.stringify(backup, null, 2), "instagram-takip-yedek-" + fileStamp() + ".json", "application/json");
+    });
+
+    const importBtn = doc.createElement("button");
+    importBtn.type = "button";
+    importBtn.className = "ft-btn";
+    importBtn.textContent = "Yedek Y\u00fckle";
+    importBtn.addEventListener("click", () => ftOpenBackupImport(doc, () => ftRenderDashboard(tab)));
+
+    actions.append(form, exportBtn, importBtn);
+    top.append(titleGroup, actions);
+    main.append(top);
+
+    if (!profiles.length) {
+      const empty = doc.createElement("div");
+      empty.className = "ft-empty";
+      const h3 = doc.createElement("h3");
+      h3.textContent = "Takibe ba\u015flamak i\u00e7in bir profil a\u00e7";
+      const p = doc.createElement("p");
+      p.textContent = "Yukar\u0131ya bir kullan\u0131c\u0131 ad\u0131 yazabilir veya Instagram'da herhangi bir profildeki takip/takip\u00e7i say\u0131lar\u0131n\u0131n yan\u0131ndaki Takip Takibi butonuna t\u0131klayabilirsin.";
+      empty.append(h3, p);
+      main.append(empty);
+      return;
+    }
+
+    const grid = doc.createElement("div");
+    grid.className = "ft-cards";
+    for (const profile of profiles) {
+      const card = doc.createElement("div");
+      card.className = "ft-card";
+      const head = doc.createElement("div");
+      head.className = "ft-card-head";
+      head.append(ftMakeAvatar(doc, profile.id, profile.username, null));
+      const info = doc.createElement("div");
+      info.style.cssText = "min-width:0;flex:1";
+      const nameRow = doc.createElement("div");
+      nameRow.style.cssText = "font-weight:700;font-size:15px;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
+      nameRow.textContent = "@" + profile.username + (profile.fullName ? " (" + profile.fullName + ")" : "");
+      const metaRow = doc.createElement("div");
+      metaRow.style.cssText = "font-size:12px;color:#9ca3af;margin-top:2px";
+      const count = profile.snapshotIds?.length || 0;
+      metaRow.textContent = count + " kay\u0131t \u00b7 Son: " + ftFormatDateTime(profile.lastSummary?.at || profile.updatedAt);
+      info.append(nameRow, metaRow);
+      head.append(info);
+      card.append(head);
+
+      const s = profile.lastSummary;
+      if (s) {
+        const stats = doc.createElement("div");
+        stats.className = "ft-card-stats";
+        const items = [
+          ["Takip\u00e7i", s.followers + (s.deltaFollowers ? " (" + ftFormatDelta(s.deltaFollowers) + ")" : "")],
+          ["Takip", s.following + (s.deltaFollowing ? " (" + ftFormatDelta(s.deltaFollowing) + ")" : "")],
+          ["Kar\u015f\u0131l\u0131kl\u0131", String(s.mutual)],
+          ["Geri etmeyen", String(s.notFollowingBack)],
+          ["Profil etmiyor", String(s.notFollowedBack)],
+          ["Durum", s.complete ? "Tam" : "Eksik"],
+        ];
+        for (const [k, v] of items) {
+          const box = doc.createElement("div");
+          box.className = "ft-stat-mini";
+          const kl = doc.createElement("div");
+          kl.className = "k";
+          kl.textContent = k;
+          const vl = doc.createElement("div");
+          vl.className = "v";
+          vl.textContent = v;
+          box.append(kl, vl);
+          stats.append(box);
+        }
+        card.append(stats);
+
+        if (s.mutualBreaks > 0 || s.newNotFollowingBack > 0 || !s.complete) {
+          const alerts = doc.createElement("div");
+          alerts.style.cssText = "display:flex;flex-wrap:wrap;gap:6px";
+          if (s.mutualBreaks > 0) {
+            const b = doc.createElement("span");
+            b.className = "ft-tag critical";
+            b.textContent = "\u00c7ift y\u00f6nl\u00fc kopma: " + s.mutualBreaks;
+            alerts.append(b);
+          }
+          if (s.newNotFollowingBack > 0) {
+            const b = doc.createElement("span");
+            b.className = "ft-tag danger";
+            b.textContent = "Yeni geri etmeyen: " + s.newNotFollowingBack;
+            alerts.append(b);
+          }
+          if (!s.complete) {
+            const b = doc.createElement("span");
+            b.className = "ft-tag warn";
+            b.textContent = "Son tarama eksik/k\u0131s\u0131tl\u0131";
+            alerts.append(b);
+          }
+          card.append(alerts);
+        }
+      }
+
+      const foot = doc.createElement("div");
+      foot.style.cssText = "display:flex;align-items:center;gap:8px;margin-top:auto";
+      const openBtn = doc.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "ft-btn primary sm";
+      openBtn.textContent = "A\u00e7";
+      openBtn.addEventListener("click", () => ftNavigateInTab(tab, "id:" + profile.id));
+      const extLink = doc.createElement("a");
+      extLink.href = "https://www.instagram.com/" + encodeURIComponent(profile.username) + "/";
+      extLink.target = "_blank";
+      extLink.rel = "noopener";
+      extLink.className = "ft-btn sm";
+      extLink.textContent = "Profil \u2197";
+      const delBtn = doc.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "ft-btn danger sm";
+      delBtn.style.marginLeft = "auto";
+      delBtn.textContent = "Sil";
+      delBtn.addEventListener("click", async () => {
+        if (!tab.confirm("@" + profile.username + " profilinin t\u00fcm takip kay\u0131tlar\u0131 silinsin mi?")) return;
+        await ftStore.deleteProfile(profile.id);
+        ftRenderDashboard(tab);
+      });
+      foot.append(openBtn, extLink, delBtn);
+      card.append(foot);
+      grid.append(card);
+    }
+    main.append(grid);
+  }
+
+  async function ftRenderProfile(tab, targetRef) {
+    const state = {
+      profile: null,
+      username: "",
+      snapshots: [],
+      users: {},
+      sessionPics: new Map(),
+      baseSnapId: null,
+      targetSnapId: null,
+      activeTab: "changes",
+      changeFilter: "all",
+      listFilter: "all",
+      sortBy: "newFirst",
+      search: "",
+      shownLimit: FT_PAGE_LIMIT,
+      scanning: false,
+      controller: null,
+      scanProgress: null,
+      resumeContext: null,
+      pendingLargeConfirm: null,
+      accountChecks: new Map(),
+      disposed: false,
+    };
+
+    const resolveTarget = async () => {
+      const profiles = await ftStore.getProfiles();
+      if (targetRef.startsWith("id:")) {
+        const pid = targetRef.slice(3);
+        state.profile = profiles[pid] || null;
+        state.username = state.profile?.username || pid;
+      } else {
+        state.username = targetRef.replace(/^@+/, "");
+        state.profile = await ftStore.findProfileByUsername(state.username);
+      }
+      if (state.profile) {
+        state.username = state.profile.username || state.username;
+        state.users = await ftStore.getUsers(state.profile.id);
+        state.snapshots = await ftStore.getAllSnapshots(state.profile.id);
+      } else {
+        state.users = {};
+        state.snapshots = [];
+      }
+      syncDefaultSelection();
+    };
+
+    const syncDefaultSelection = () => {
+      if (!state.snapshots.length) {
+        state.baseSnapId = null;
+        state.targetSnapId = null;
+        return;
+      }
+      if (!state.targetSnapId || !state.snapshots.some(s => s.id === state.targetSnapId)) {
+        state.targetSnapId = state.snapshots[state.snapshots.length - 1].id;
+      }
+      const targetIdx = state.snapshots.findIndex(s => s.id === state.targetSnapId);
+      if (state.baseSnapId !== "" && (!state.baseSnapId || !state.snapshots.some(s => s.id === state.baseSnapId) ||
+        state.snapshots.findIndex(s => s.id === state.baseSnapId) >= targetIdx)) {
+        const prev = ftFindPreviousComplete(state.snapshots, targetIdx);
+        state.baseSnapId = prev ? prev.id : "";
+      }
+      if (state.snapshots.length === 1 && state.activeTab === "changes") {
+        state.activeTab = "notFollowingBack";
+      }
+    };
+
+    await resolveTarget();
+    const { doc, main } = ftPrepareDocument(tab, "@" + state.username + " \u00b7 Takip Takibi");
+
+    const onChannelMsg = async ({ data }) => {
+      if (state.disposed || state.scanning) return;
+      if (data?.type === "deleted" && state.profile && data.profileId === state.profile.id) {
+        ftNavigateInTab(tab, null);
+        return;
+      }
+      if (data?.type === "imported" || (state.profile && data?.profileId === state.profile.id)) {
+        await resolveTarget();
+        render();
+      }
+    };
+    const dispose = () => {
+      state.disposed = true;
+      state.controller?.cancel();
+      ftChannel?.removeEventListener("message", onChannelMsg);
+      tab.removeEventListener("beforeunload", dispose);
+    };
+    tab.__ftCleanup = dispose;
+    ftChannel?.addEventListener("message", onChannelMsg);
+    tab.addEventListener("beforeunload", dispose);
+
+    const getSelection = () => {
+      const targetIdx = state.snapshots.findIndex(s => s.id === state.targetSnapId);
+      const targetSnap = targetIdx >= 0 ? state.snapshots[targetIdx] : null;
+      const baseSnap = state.baseSnapId ? (state.snapshots.find(s => s.id === state.baseSnapId) || null) : null;
+      const validBase = baseSnap && targetSnap && baseSnap.at < targetSnap.at ? baseSnap : null;
+      const diff = targetSnap ? ftComputeDiff(validBase, targetSnap, state.snapshots) : null;
+      const upToTarget = targetIdx >= 0 ? state.snapshots.slice(0, targetIdx + 1) : [];
+      return { targetIdx, targetSnap, baseSnap: validBase, diff, upToTarget };
+    };
+
+    const runScan = async (useResume = false, skipLargeWarn = false) => {
+      if (state.scanning) return;
+      state.pendingLargeConfirm = null;
+      state.scanning = true;
+      state.scanProgress = { phase: "meta", fetched: 0, expected: null, page: 0, message: "Profil bilgisi al\u0131n\u0131yor..." };
+      render();
+
+      let resumeCtx = useResume ? state.resumeContext : null;
+      try {
+        if (!resumeCtx && !skipLargeWarn) {
+          const meta = await ftFetchProfileMeta(state.username);
+          if (!meta.canAccess) {
+            throw new Error("Bu hesap gizli ve takip etmiyorsun; takip\u00e7i/takip listesi al\u0131namaz.");
+          }
+          const totalExpected = (meta.reportedFollowers || 0) + (meta.reportedFollowing || 0);
+          if (totalExpected >= FT_LARGE_ACCOUNT_THRESHOLD) {
+            state.scanning = false;
+            state.scanProgress = null;
+            state.pendingLargeConfirm = {
+              meta,
+              totalExpected,
+              estPages: Math.ceil(totalExpected / FT_PAGE_SIZE),
+              estMinutes: Math.max(1, Math.round((Math.ceil(totalExpected / FT_PAGE_SIZE) * 1.7) / 60)),
+            };
+            render();
+            return;
+          }
+          resumeCtx = {
+            meta,
+            followers: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), done: false },
+            following: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), done: false },
+          };
+        }
+
+        const controller = ftCreateScanController(tab, info => {
+          state.scanProgress = info;
+          updateProgressBarOnly();
+        });
+        state.controller = controller;
+        render();
+
+        const result = await ftScanProfile(state.username, controller, resumeCtx);
+        const saved = await ftStore.saveScanResult({
+          meta: result.meta,
+          followersUsers: result.followersUsers,
+          followingUsers: result.followingUsers,
+          quality: result.quality,
+          at: Date.now(),
+        });
+        state.profile = saved.profile;
+        state.username = saved.profile.username;
+        state.users = saved.userDict;
+        state.snapshots = saved.snapshots;
+        for (const [uid, pic] of result.sessionPics) state.sessionPics.set(uid, pic);
+        state.resumeContext = null;
+        state.targetSnapId = saved.snap.id;
+        const newIdx = state.snapshots.length - 1;
+        const prevComplete = ftFindPreviousComplete(state.snapshots, newIdx);
+        state.baseSnapId = prevComplete ? prevComplete.id : "";
+        state.activeTab = prevComplete ? "changes" : "notFollowingBack";
+        state.changeFilter = "all";
+        state.listFilter = "all";
+        state.shownLimit = FT_PAGE_LIMIT;
+        doc.title = "@" + state.username + " \u00b7 Takip Takibi";
+        ftShowToast(doc, "Tarama tamamland\u0131 ve kaydedildi (" + result.followersUsers.length + " takip\u00e7i, " + result.followingUsers.length + " takip).");
+      } catch (error) {
+        if (error.resumeContext) state.resumeContext = error.resumeContext;
+        ftShowToast(doc, error.message || "Tarama tamamlanamad\u0131.");
+      } finally {
+        state.scanning = false;
+        state.controller = null;
+        state.scanProgress = null;
+        render();
+      }
+    };
+
+    const updateProgressBarOnly = () => {
+      const msgEl = doc.querySelector("[data-ft-prog-msg]");
+      const fillEl = doc.querySelector("[data-ft-prog-fill]");
+      const pauseBtn = doc.querySelector("[data-ft-pause]");
+      if (!msgEl || !state.scanProgress) return;
+      msgEl.textContent = state.scanProgress.message || "\u0130\u015fleniyor...";
+      if (fillEl) {
+        const exp = state.scanProgress.expected;
+        const got = state.scanProgress.fetched || 0;
+        const pct = typeof exp === "number" && exp > 0 ? Math.min(98, Math.round((got / exp) * 100)) : 25;
+        fillEl.style.width = pct + "%";
+      }
+      if (pauseBtn && state.controller) {
+        pauseBtn.textContent = state.controller.paused ? "Devam Et" : "Duraklat";
+      }
+    };
+
+    const userDisplay = id => {
+      const rec = state.users[id];
+      return {
+        id,
+        u: rec?.u || String(id),
+        n: rec?.n || "",
+        p: !!rec?.p,
+        v: !!rec?.v,
+        h: Array.isArray(rec?.h) ? rec.h : [],
+      };
+    };
+
+    const matchesSearch = (id, extraText = "") => {
+      const q = state.search.trim().toLowerCase();
+      if (!q) return true;
+      const u = userDisplay(id);
+      const hay = (u.u + " " + u.n + " " + u.id + " " + u.h.map(x => x[1]).join(" ") + " " + extraText).toLowerCase();
+      return q.split(/\s+/).every(word => hay.includes(word));
+    };
+
+    const isOwnProfile = () => {
+      const vid = ftViewerId();
+      return !!vid && !!state.profile && state.profile.id === vid;
+    };
+
+    const buildUserRow = ({ id, badges = [], subtitle = "", canCheck = false }) => {
+      const u = userDisplay(id);
+      const row = doc.createElement("div");
+      row.className = "ft-row";
+      row.append(ftMakeAvatar(doc, id, u.u, state.sessionPics.get(id)));
+
+      const body = doc.createElement("div");
+      body.className = "ft-user-main";
+      const top = doc.createElement("div");
+      top.className = "ft-user-top";
+      const link = doc.createElement("a");
+      link.className = "ft-uname";
+      link.href = "https://www.instagram.com/" + encodeURIComponent(u.u) + "/";
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.textContent = "@" + u.u;
+      top.append(link);
+      if (u.n) {
+        const fn = doc.createElement("span");
+        fn.className = "ft-fname";
+        fn.textContent = u.n;
+        fn.title = u.n;
+        top.append(fn);
+      }
+      if (u.v) {
+        const vb = doc.createElement("span");
+        vb.className = "ft-tag info";
+        vb.textContent = "Onayl\u0131";
+        top.append(vb);
+      }
+      if (u.p) {
+        const pb = doc.createElement("span");
+        pb.className = "ft-tag muted";
+        pb.textContent = "Gizli";
+        top.append(pb);
+      }
+      for (const b of badges) {
+        const tag = doc.createElement("span");
+        tag.className = "ft-tag " + (b.tone || "muted");
+        tag.textContent = b.text;
+        if (b.title) tag.title = b.title;
+        top.append(tag);
+      }
+      body.append(top);
+
+      if (subtitle || u.h.length) {
+        const meta = doc.createElement("div");
+        meta.className = "ft-user-meta";
+        const parts = [];
+        if (subtitle) parts.push(subtitle);
+        if (u.h.length) parts.push("Eski ad: @" + u.h[u.h.length - 1][1]);
+        meta.textContent = parts.join(" \u00b7 ");
+        body.append(meta);
+      }
+      row.append(body);
+
+      const act = doc.createElement("div");
+      act.className = "ft-row-actions";
+
+      if (canCheck) {
+        const cached = state.accountChecks.get(id);
+        if (cached) {
+          const res = doc.createElement("span");
+          res.className = "ft-check-res " + (cached.status === "active" ? "active" : cached.status === "missing" ? "missing" : "error");
+          res.textContent = cached.label;
+          res.title = cached.detail;
+          act.append(res);
+        } else {
+          const checkBtn = doc.createElement("button");
+          checkBtn.type = "button";
+          checkBtn.className = "ft-btn sm";
+          checkBtn.title = "Bu hesab\u0131n aktif mi yoksa dondurulmu\u015f/silinmi\u015f/engellemi\u015f mi oldu\u011funu tek istekle kontrol et";
+          checkBtn.textContent = "Durumu kontrol et";
+          checkBtn.addEventListener("click", async () => {
+            checkBtn.disabled = true;
+            checkBtn.textContent = "Kontrol...";
+            const result = await ftCheckAccountStatus(u.u, isOwnProfile());
+            state.accountChecks.set(id, result);
+            render();
+          });
+          act.append(checkBtn);
+        }
+      }
+
+      const histBtn = doc.createElement("button");
+      histBtn.type = "button";
+      histBtn.className = "ft-btn sm";
+      histBtn.textContent = "Ge\u00e7mi\u015f";
+      histBtn.addEventListener("click", () => ftOpenUserModal(doc, {
+        userId: id,
+        user: state.users[id],
+        snapshots: state.snapshots,
+        sessionPic: state.sessionPics.get(id),
+        isOwnProfile: isOwnProfile(),
+      }));
+      act.append(histBtn);
+      row.append(act);
+      return row;
+    };
+
+    const collectCurrentCsv = (sel) => {
+      const { diff, upToTarget } = sel;
+      if (!diff) return null;
+      if (state.activeTab === "changes") {
+        const items = getFilteredTransitions(diff);
+        if (state.changeFilter === "usernames") {
+          const rows = diff.usernameChanges.filter(c => matchesSearch(c.id, c.from + " " + c.to)).map(c => [
+            c.id, "@" + c.from, "@" + c.to, userDisplay(c.id).n,
+          ]);
+          return { name: "kullanici-adi-degisiklikleri", headers: ["ID", "Eski Kullan\u0131c\u0131 Ad\u0131", "Yeni Kullan\u0131c\u0131 Ad\u0131", "Ad"], rows };
+        }
+        const rows = items.map(tr => {
+          const u = userDisplay(tr.id);
+          return [tr.id, "@" + u.u, u.n, tr.key, tr.meta.label, tr.reappeared ? "Geri d\u00f6nd\u00fc" : "", "https://www.instagram.com/" + u.u + "/"];
+        });
+        return { name: "degisimler-" + state.changeFilter, headers: ["ID", "Kullan\u0131c\u0131 Ad\u0131", "Ad", "Ge\u00e7i\u015f", "A\u00e7\u0131klama", "Not", "Profil"], rows };
+      }
+      if (state.activeTab === "history") {
+        const rows = [...state.snapshots].reverse().map(snap => {
+          const sets = snap._sets || (snap._sets = ftComputeSnapshotSets(snap));
+          return [ftFormatDateTime(snap.at), sets.followers.length, sets.following.length, sets.notFollowingBack.length, sets.notFollowedBack.length, sets.mutual.length, snap.complete?.followers !== false && snap.complete?.following !== false ? "Tam" : "Eksik", snap.note || ""];
+        });
+        return { name: "kayit-gecmisi", headers: ["Tarih", "Takip\u00e7i", "Takip", "Geri Etmeyen", "Profil Etmiyor", "Kar\u015f\u0131l\u0131kl\u0131", "Durum", "Not"], rows };
+      }
+      const listIds = getFilteredStateList(diff, upToTarget);
+      const rows = listIds.map(item => {
+        const u = userDisplay(item.id);
+        return [item.id, "@" + u.u, u.n, item.streak ? item.streak.scans + " tarama (" + ftFormatShortDate(item.streak.sinceAt) + ")" : "", item.transition ? item.transition.meta.label : "", "https://www.instagram.com/" + u.u + "/"];
+      });
+      return { name: state.activeTab, headers: ["ID", "Kullan\u0131c\u0131 Ad\u0131", "Ad", "S\u00fcre", "Son Ge\u00e7i\u015f", "Profil"], rows };
+    };
+
+    const getFilteredTransitions = diff => {
+      if (!diff || diff.isBaseline) return [];
+      const f = state.changeFilter;
+      let pool = diff.transitions;
+      if (f === "mutualBreaks") pool = diff.mutualBreaks;
+      else if (f === "newO") pool = diff.newNotFollowingBack;
+      else if (f === "M->O") pool = diff.byKey["M->O"];
+      else if (f === "N->O") pool = diff.byKey["N->O"];
+      else if (f === "M->I") pool = diff.byKey["M->I"];
+      else if (f === "followersLost") pool = diff.followersLost;
+      else if (f === "followersGained") pool = diff.followersGained;
+      else if (f === "followingLost") pool = diff.followingLost;
+      else if (f === "followingGained") pool = diff.followingGained;
+      else if (f === "becameMutual") pool = [...diff.byKey["O->M"], ...diff.byKey["I->M"], ...diff.byKey["N->M"]];
+      else if (f === "reappeared") pool = diff.reappeared;
+      return pool.filter(tr => matchesSearch(tr.id, tr.meta.label + " " + tr.key));
+    };
+
+    const getFilteredStateList = (diff, upToTarget) => {
+      const tabKey = state.activeTab;
+      const targetState = tabKey === "notFollowingBack" ? "O"
+        : tabKey === "notFollowedBack" ? "I"
+        : tabKey === "mutual" ? "M"
+        : null;
+      const ids = tabKey === "notFollowingBack" ? diff.curr.notFollowingBack
+        : tabKey === "notFollowedBack" ? diff.curr.notFollowedBack
+        : tabKey === "mutual" ? diff.curr.mutual
+        : tabKey === "followers" ? diff.curr.followers
+        : diff.curr.following;
+      const streaks = targetState ? ftComputeStreaks(targetState, upToTarget) : new Map();
+
+      let items = ids.map(id => {
+        const tr = diff.transitionById.get(id) || null;
+        const isNewInTab = !!tr && (
+          (tabKey === "notFollowingBack" && tr.to === "O" && tr.from !== "O") ||
+          (tabKey === "notFollowedBack" && tr.to === "I" && tr.from !== "I") ||
+          (tabKey === "mutual" && tr.to === "M" && tr.from !== "M") ||
+          (tabKey === "followers" && !diff.prev?.followersSet.has(id)) ||
+          (tabKey === "following" && !diff.prev?.followingSet.has(id))
+        );
+        return { id, user: userDisplay(id), streak: streaks.get(id) || null, transition: tr, isNewInTab };
+      });
+
+      const lf = state.listFilter;
+      if (lf === "new") items = items.filter(x => x.isNewInTab);
+      else if (lf === "M->O") items = items.filter(x => x.transition?.key === "M->O");
+      else if (lf === "N->O") items = items.filter(x => x.transition?.key === "N->O");
+      else if (lf === "M->I") items = items.filter(x => x.transition?.key === "M->I");
+      else if (lf === "N->I") items = items.filter(x => x.transition?.key === "N->I");
+      else if (lf === "private") items = items.filter(x => x.user.p);
+      else if (lf === "verified") items = items.filter(x => x.user.v);
+
+      items = items.filter(x => matchesSearch(x.id));
+
+      if (state.sortBy === "alpha") {
+        items.sort((a, b) => a.user.u.localeCompare(b.user.u));
+      } else if (state.sortBy === "longest") {
+        items.sort((a, b) => ((b.streak?.scans || 0) - (a.streak?.scans || 0)) || a.user.u.localeCompare(b.user.u));
+      } else if (state.sortBy === "newest") {
+        items.sort((a, b) => ((a.streak?.scans || 0) - (b.streak?.scans || 0)) || a.user.u.localeCompare(b.user.u));
+      } else {
+        items.sort((a, b) => {
+          if (a.isNewInTab !== b.isNewInTab) return a.isNewInTab ? -1 : 1;
+          const pa = a.transition?.meta.priority ?? 99;
+          const pb = b.transition?.meta.priority ?? 99;
+          if (pa !== pb) return pa - pb;
+          return a.user.u.localeCompare(b.user.u);
+        });
+      }
+      return items;
+    };
+
+    const render = () => {
+      const sel = getSelection();
+      main.textContent = "";
+
+      /* Top header */
+      const top = doc.createElement("div");
+      top.className = "ft-top";
+      const titleGroup = doc.createElement("div");
+      titleGroup.className = "ft-title-group";
+      const crumb = doc.createElement("span");
+      crumb.className = "ft-crumb";
+      crumb.textContent = "\u2190 T\u00fcm Profiller";
+      crumb.addEventListener("click", () => ftNavigateInTab(tab, null));
+      const h1 = doc.createElement("h1");
+      h1.textContent = "@" + state.username;
+      if (state.profile?.fullName) {
+        const sub = doc.createElement("span");
+        sub.className = "ft-sub";
+        sub.textContent = state.profile.fullName;
+        h1.append(sub);
+      }
+      const ext = doc.createElement("a");
+      ext.href = "https://www.instagram.com/" + encodeURIComponent(state.username) + "/";
+      ext.target = "_blank";
+      ext.rel = "noopener";
+      ext.style.cssText = "font-size:13px;font-weight:600";
+      ext.textContent = "Profil \u2197";
+      h1.append(ext);
+      titleGroup.append(crumb, h1);
+
+      const actions = doc.createElement("div");
+      actions.className = "ft-actions";
+      const scanBtn = doc.createElement("button");
+      scanBtn.type = "button";
+      scanBtn.className = "ft-btn primary";
+      scanBtn.disabled = state.scanning;
+      scanBtn.textContent = state.snapshots.length ? "Yeni Tarama Ba\u015flat" : "\u0130lk Taramay\u0131 Ba\u015flat";
+      scanBtn.addEventListener("click", () => runScan(false, false));
+      actions.append(scanBtn);
+
+      if (state.resumeContext && !state.scanning) {
+        const resumeBtn = doc.createElement("button");
+        resumeBtn.type = "button";
+        resumeBtn.className = "ft-btn";
+        resumeBtn.textContent = "Kald\u0131\u011f\u0131 Yerden Devam Et";
+        resumeBtn.addEventListener("click", () => runScan(true, true));
+        actions.append(resumeBtn);
+      }
+
+      if (state.profile) {
+        const jsonBtn = doc.createElement("button");
+        jsonBtn.type = "button";
+        jsonBtn.className = "ft-btn";
+        jsonBtn.textContent = "JSON Yedek";
+        jsonBtn.addEventListener("click", async () => {
+          const backup = await ftStore.exportBackup(state.profile.id);
+          ftDownloadText(tab, JSON.stringify(backup, null, 2), state.username + "-takip-yedek-" + fileStamp() + ".json", "application/json");
+        });
+        actions.append(jsonBtn);
+      }
+
+      const importBtn = doc.createElement("button");
+      importBtn.type = "button";
+      importBtn.className = "ft-btn";
+      importBtn.textContent = "Yedek Y\u00fckle";
+      importBtn.addEventListener("click", () => ftOpenBackupImport(doc, async () => {
+        await resolveTarget();
+        render();
+      }));
+      actions.append(importBtn);
+
+      if (sel.diff) {
+        const csvBtn = doc.createElement("button");
+        csvBtn.type = "button";
+        csvBtn.className = "ft-btn";
+        csvBtn.textContent = "CSV \u0130ndir";
+        csvBtn.addEventListener("click", () => {
+          const pack = collectCurrentCsv(sel);
+          if (!pack || !pack.rows.length) {
+            ftShowToast(doc, "D\u0131\u015fa aktar\u0131lacak sat\u0131r yok.");
+            return;
+          }
+          ftDownloadText(tab, ftBuildCsv(pack.headers, pack.rows), state.username + "-" + pack.name + "-" + fileStamp() + ".csv", "text/csv;charset=utf-8");
+        });
+        actions.append(csvBtn);
+      }
+
+      top.append(titleGroup, actions);
+      main.append(top);
+
+      /* Large account confirmation banner */
+      if (state.pendingLargeConfirm) {
+        const info = state.pendingLargeConfirm;
+        const warn = doc.createElement("div");
+        warn.className = "ft-banner warn";
+        const body = doc.createElement("div");
+        body.className = "ft-banner-body";
+        const wt = doc.createElement("div");
+        wt.className = "ft-banner-title";
+        wt.textContent = "B\u00fcy\u00fck hesap uyar\u0131s\u0131 (~" + info.totalExpected.toLocaleString("tr-TR") + " hesap)";
+        const wd = doc.createElement("div");
+        wd.className = "ft-banner-desc";
+        wd.textContent = "Yakla\u015f\u0131k " + info.estPages + " sayfa istek at\u0131lacak (tahmini ~" + info.estMinutes + " dk). Instagram'a h\u0131z s\u0131n\u0131r\u0131na tak\u0131lmamak i\u00e7in yava\u015f ve s\u0131ral\u0131 \u00e7ekilir; istedi\u011fin an duraklatabilirsin.";
+        body.append(wt, wd);
+        const btns = doc.createElement("div");
+        btns.style.cssText = "display:flex;gap:8px";
+        const yes = doc.createElement("button");
+        yes.type = "button";
+        yes.className = "ft-btn primary sm";
+        yes.textContent = "Evet, Ba\u015flat";
+        yes.addEventListener("click", () => {
+          state.resumeContext = {
+            meta: info.meta,
+            followers: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), done: false },
+            following: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), done: false },
+          };
+          runScan(true, true);
+        });
+        const no = doc.createElement("button");
+        no.type = "button";
+        no.className = "ft-btn sm";
+        no.textContent = "Vazge\u00e7";
+        no.addEventListener("click", () => {
+          state.pendingLargeConfirm = null;
+          render();
+        });
+        btns.append(yes, no);
+        warn.append(body, btns);
+        main.append(warn);
+      }
+
+      /* Live scan progress banner */
+      if (state.scanning) {
+        const box = doc.createElement("div");
+        box.className = "ft-banner info";
+        const body = doc.createElement("div");
+        body.className = "ft-banner-body";
+        const title = doc.createElement("div");
+        title.className = "ft-banner-title";
+        title.textContent = "Tarama devam ediyor...";
+        const msg = doc.createElement("div");
+        msg.className = "ft-banner-desc";
+        msg.dataset.ftProgMsg = "1";
+        msg.textContent = state.scanProgress?.message || "Haz\u0131rlan\u0131yor...";
+        const bar = doc.createElement("div");
+        bar.className = "ft-progress-bar";
+        const fill = doc.createElement("div");
+        fill.className = "ft-progress-fill";
+        fill.dataset.ftProgFill = "1";
+        fill.style.width = "10%";
+        bar.append(fill);
+        body.append(title, msg, bar);
+
+        const ctrls = doc.createElement("div");
+        ctrls.style.cssText = "display:flex;gap:8px";
+        const pauseBtn = doc.createElement("button");
+        pauseBtn.type = "button";
+        pauseBtn.className = "ft-btn sm";
+        pauseBtn.dataset.ftPause = "1";
+        pauseBtn.textContent = state.controller?.paused ? "Devam Et" : "Duraklat";
+        pauseBtn.addEventListener("click", () => {
+          if (!state.controller) return;
+          if (state.controller.paused) state.controller.resume();
+          else state.controller.pause();
+          pauseBtn.textContent = state.controller.paused ? "Devam Et" : "Duraklat";
+        });
+        const cancelBtn = doc.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "ft-btn danger sm";
+        cancelBtn.textContent = "\u0130ptal";
+        cancelBtn.addEventListener("click", () => state.controller?.cancel());
+        ctrls.append(pauseBtn, cancelBtn);
+        box.append(body, ctrls);
+        main.append(box);
+        updateProgressBarOnly();
+      } else if (state.resumeContext) {
+        const box = doc.createElement("div");
+        box.className = "ft-banner warn";
+        const body = doc.createElement("div");
+        body.className = "ft-banner-body";
+        const title = doc.createElement("div");
+        title.className = "ft-banner-title";
+        title.textContent = "Yar\u0131m kalan tarama bellekte haz\u0131r";
+        const desc = doc.createElement("div");
+        desc.className = "ft-banner-desc";
+        desc.textContent = "\u015eimdiye kadar " + state.resumeContext.followers.usersMap.size + " takip\u00e7i ve " +
+          state.resumeContext.following.usersMap.size + " takip edilen al\u0131nd\u0131. Kald\u0131\u011f\u0131 yerden devam edebilirsin.";
+        body.append(title, desc);
+        const btns = doc.createElement("div");
+        btns.style.cssText = "display:flex;gap:8px";
+        const cont = doc.createElement("button");
+        cont.type = "button";
+        cont.className = "ft-btn primary sm";
+        cont.textContent = "Kald\u0131\u011f\u0131 Yerden Devam Et";
+        cont.addEventListener("click", () => runScan(true, true));
+        const drop = doc.createElement("button");
+        drop.type = "button";
+        drop.className = "ft-btn sm";
+        drop.textContent = "Temizle";
+        drop.addEventListener("click", () => {
+          state.resumeContext = null;
+          render();
+        });
+        btns.append(cont, drop);
+        box.append(body, btns);
+        main.append(box);
+      }
+
+      /* Empty state before first scan */
+      if (!state.snapshots.length) {
+        const empty = doc.createElement("div");
+        empty.className = "ft-empty";
+        const h3 = doc.createElement("h3");
+        h3.textContent = "@" + state.username + " i\u00e7in hen\u00fcz kay\u0131t yok";
+        const p = doc.createElement("p");
+        p.textContent = "\u0130lk tarama ba\u015flang\u0131\u00e7 kayd\u0131n\u0131 olu\u015fturur; hemen profilin takip edip onu etmeyenleri ve tam tersini g\u00f6r\u00fcrs\u00fcn. \u0130kinci taramadan itibaren her i\u015flemdeki t\u00fcm de\u011fi\u015fimler, yeni geri takip etmeyenler ve \u00e7ift y\u00f6nl\u00fc kopmalar otomatik hesaplan\u0131r.";
+        empty.append(h3, p);
+        main.append(empty);
+        return;
+      }
+
+      const { targetSnap, baseSnap, diff, upToTarget } = sel;
+
+      /* Comparison selector bar */
+      const comp = doc.createElement("div");
+      comp.className = "ft-compare";
+      const lblA = doc.createElement("label");
+      lblA.textContent = "Baz Kay\u0131t:";
+      const selA = doc.createElement("select");
+      selA.className = "ft-select";
+      const noneOpt = doc.createElement("option");
+      noneOpt.value = "";
+      noneOpt.textContent = "Kar\u015f\u0131la\u015ft\u0131rma yok (Sadece hedef kay\u0131t)";
+      selA.append(noneOpt);
+      for (const snap of [...state.snapshots].reverse()) {
+        if (snap.at >= targetSnap.at) continue;
+        const opt = doc.createElement("option");
+        opt.value = snap.id;
+        const inc = snap.complete?.followers === false || snap.complete?.following === false ? " [Eksik]" : "";
+        opt.textContent = ftFormatDateTime(snap.at) + " (" + snap.followers.length + " / " + snap.following.length + ")" + inc;
+        selA.append(opt);
+      }
+      selA.value = baseSnap ? baseSnap.id : "";
+      selA.addEventListener("change", () => {
+        state.baseSnapId = selA.value;
+        state.shownLimit = FT_PAGE_LIMIT;
+        render();
+      });
+
+      const arrow = doc.createElement("span");
+      arrow.className = "ft-arrow";
+      arrow.textContent = "\u2192";
+
+      const lblB = doc.createElement("label");
+      lblB.textContent = "Hedef Kay\u0131t:";
+      const selB = doc.createElement("select");
+      selB.className = "ft-select";
+      for (const snap of [...state.snapshots].reverse()) {
+        const opt = doc.createElement("option");
+        opt.value = snap.id;
+        const inc = snap.complete?.followers === false || snap.complete?.following === false ? " [Eksik]" : "";
+        opt.textContent = ftFormatDateTime(snap.at) + " (" + snap.followers.length + " / " + snap.following.length + ")" + inc;
+        selB.append(opt);
+      }
+      selB.value = targetSnap.id;
+      selB.addEventListener("change", () => {
+        state.targetSnapId = selB.value;
+        const idx = state.snapshots.findIndex(s => s.id === state.targetSnapId);
+        const prev = ftFindPreviousComplete(state.snapshots, idx);
+        state.baseSnapId = prev ? prev.id : "";
+        state.shownLimit = FT_PAGE_LIMIT;
+        render();
+      });
+
+      comp.append(lblA, selA, arrow, lblB, selB);
+
+      const latestId = state.snapshots[state.snapshots.length - 1].id;
+      const latestPrev = ftFindPreviousComplete(state.snapshots, state.snapshots.length - 1);
+      if (targetSnap.id !== latestId || (baseSnap?.id || "") !== (latestPrev?.id || "")) {
+        const resetBtn = doc.createElement("button");
+        resetBtn.type = "button";
+        resetBtn.className = "ft-btn sm";
+        resetBtn.textContent = "Son \u0130\u015fleme D\u00f6n";
+        resetBtn.addEventListener("click", () => {
+          state.targetSnapId = latestId;
+          state.baseSnapId = latestPrev ? latestPrev.id : "";
+          state.shownLimit = FT_PAGE_LIMIT;
+          render();
+        });
+        comp.append(resetBtn);
+      }
+      main.append(comp);
+
+      /* Incomplete snapshot warning */
+      const targetIncomplete = targetSnap.complete?.followers === false || targetSnap.complete?.following === false;
+      const baseIncomplete = !!baseSnap && (baseSnap.complete?.followers === false || baseSnap.complete?.following === false);
+      if (targetIncomplete || baseIncomplete) {
+        const warn = doc.createElement("div");
+        warn.className = "ft-banner warn";
+        const body = doc.createElement("div");
+        body.className = "ft-banner-body";
+        const wt = doc.createElement("div");
+        wt.className = "ft-banner-title";
+        wt.textContent = "Eksik / K\u0131s\u0131tl\u0131 kay\u0131t uyar\u0131s\u0131";
+        const wd = doc.createElement("div");
+        wd.className = "ft-banner-desc";
+        const msgs = [
+          ...(targetIncomplete ? (targetSnap.warnings?.length ? targetSnap.warnings : ["Hedef kay\u0131t tam al\u0131namam\u0131\u015f."]) : []),
+          ...(baseIncomplete ? (baseSnap.warnings?.length ? baseSnap.warnings : ["Baz kay\u0131t tam al\u0131namam\u0131\u015f."]) : []),
+        ];
+        wd.textContent = msgs.join(" ") + " Eksik listelerde g\u00f6r\u00fcnen d\u00fc\u015f\u00fc\u015fler Instagram k\u0131s\u0131tlamas\u0131ndan kaynaklanabilir.";
+        body.append(wt, wd);
+        warn.append(body);
+        main.append(warn);
+      }
+
+      /* Smart highlight banners for diff mode */
+      if (diff.isBaseline) {
+        const baseBanner = doc.createElement("div");
+        baseBanner.className = "ft-banner info";
+        const body = doc.createElement("div");
+        body.className = "ft-banner-body";
+        const bt = doc.createElement("div");
+        bt.className = "ft-banner-title";
+        bt.textContent = state.snapshots.length === 1 ? "Ba\u015flang\u0131\u00e7 kayd\u0131 (Referans)" : "Tek kay\u0131t g\u00f6r\u00fcn\u00fcm\u00fc";
+        const bd = doc.createElement("div");
+        bd.className = "ft-banner-desc";
+        bd.textContent = state.snapshots.length === 1
+          ? "Bir sonraki taramadan itibaren t\u00fcm takip/takip\u00e7i de\u011fi\u015fimleri, yeni geri takip etmeyenler ve \u00e7ift y\u00f6nl\u00fc kopmalar bu kayda g\u00f6re hesaplanacak."
+          : "De\u011fi\u015fimleri g\u00f6rmek i\u00e7in yukar\u0131dan bir Baz Kay\u0131t se\u00e7.";
+        body.append(bt, bd);
+        baseBanner.append(body);
+        main.append(baseBanner);
+      } else {
+        /* 1. New not-following-back banner (always shown so user immediately knows YES or NO!) */
+        const newO = diff.newNotFollowingBack;
+        const mToO = diff.byKey["M->O"].length;
+        const nToO = diff.byKey["N->O"].length;
+        const iToO = diff.byKey["I->O"].length;
+        const oBanner = doc.createElement("div");
+        oBanner.className = "ft-banner " + (mToO > 0 ? "danger" : newO.length > 0 ? "warn" : "good");
+        const oBody = doc.createElement("div");
+        oBody.className = "ft-banner-body";
+        const oTitle = doc.createElement("div");
+        oTitle.className = "ft-banner-title";
+        if (newO.length === 0) {
+          oTitle.textContent = "\u2713 Bu aralıkta 'Profilin takip edip onu etmeyen' listesine yeni giren kimse yok.";
+          oBody.append(oTitle);
+        } else {
+          oTitle.textContent = "Yeni geri takip etmeyen: " + newO.length + " ki\u015fi";
+          const oDesc = doc.createElement("div");
+          oDesc.className = "ft-banner-desc";
+          const parts = [];
+          if (mToO) parts.push(mToO + " ki\u015fi kar\u015f\u0131l\u0131kl\u0131yken takibi b\u0131rakt\u0131");
+          if (nToO) parts.push(nToO + " ki\u015fi yeni takip edildi ama geri takip etmiyor");
+          if (iToO) parts.push(iToO + " ki\u015fiyle rol de\u011fi\u015fti");
+          oDesc.textContent = parts.join(" \u2022 ");
+          const chips = doc.createElement("div");
+          chips.className = "ft-banner-chips";
+          const addJump = (label, filterKey, cls) => {
+            const c = doc.createElement("button");
+            c.type = "button";
+            c.className = "ft-chip " + cls;
+            c.textContent = label;
+            c.addEventListener("click", () => {
+              state.activeTab = "changes";
+              state.changeFilter = filterKey;
+              state.shownLimit = FT_PAGE_LIMIT;
+              render();
+            });
+            chips.append(c);
+          };
+          addJump("T\u00fcm yeni geri etmeyenler (" + newO.length + ")", "newO", mToO ? "danger" : "warn");
+          if (mToO) addJump("Takibi b\u0131rakt\u0131 M\u2192O (" + mToO + ")", "M->O", "danger");
+          if (nToO) addJump("Yeni takip N\u2192O (" + nToO + ")", "N->O", "warn");
+          oBody.append(oTitle, oDesc, chips);
+        }
+        oBanner.append(oBody);
+        main.append(oBanner);
+
+        /* 2. Mutual breaks (M->N) banner */
+        if (diff.mutualBreaks.length > 0) {
+          const mbBanner = doc.createElement("div");
+          mbBanner.className = "ft-banner critical";
+          const body = doc.createElement("div");
+          body.className = "ft-banner-body";
+          const title = doc.createElement("div");
+          title.className = "ft-banner-title";
+          title.textContent = "\u26a1 \u00c7ift y\u00f6nl\u00fc kopma: " + diff.mutualBreaks.length + " ki\u015fi (Kar\u015f\u0131l\u0131kl\u0131 \u2192 \u0130li\u015fki yok)";
+          const desc = doc.createElement("div");
+          desc.className = "ft-banner-desc";
+          desc.textContent = "Hem takibi b\u0131rak\u0131p hem profilin onu takibini \u00e7\u0131karm\u0131\u015f (soft-block / engel) veya hesab\u0131n\u0131 dondurmu\u015f/silmi\u015f olabilir.";
+          body.append(title, desc);
+          const btn = doc.createElement("button");
+          btn.type = "button";
+          btn.className = "ft-btn sm";
+          btn.textContent = "G\u00f6ster";
+          btn.addEventListener("click", () => {
+            state.activeTab = "changes";
+            state.changeFilter = "mutualBreaks";
+            state.shownLimit = FT_PAGE_LIMIT;
+            render();
+          });
+          mbBanner.append(body, btn);
+          main.append(mbBanner);
+        }
+
+        /* 3. Reappeared & username changes banner */
+        if (diff.reappeared.length > 0 || diff.usernameChanges.length > 0) {
+          const infoBanner = doc.createElement("div");
+          infoBanner.className = "ft-banner info";
+          const body = doc.createElement("div");
+          body.className = "ft-banner-body";
+          const bits = [];
+          if (diff.reappeared.length) bits.push("\u21bb Daha \u00f6nce kaybolup geri d\u00f6nen " + diff.reappeared.length + " hesap (dondurup a\u00e7m\u0131\u015f olabilir)");
+          if (diff.usernameChanges.length) bits.push("\u270e " + diff.usernameChanges.length + " kullan\u0131c\u0131 ad\u0131 de\u011fi\u015fikli\u011fi");
+          const title = doc.createElement("div");
+          title.className = "ft-banner-desc";
+          title.style.fontWeight = "600";
+          title.textContent = bits.join(" \u2022 ");
+          body.append(title);
+          const btns = doc.createElement("div");
+          btns.style.cssText = "display:flex;gap:6px";
+          if (diff.reappeared.length) {
+            const b = doc.createElement("button");
+            b.type = "button";
+            b.className = "ft-btn sm";
+            b.textContent = "Geri D\u00f6nenler";
+            b.addEventListener("click", () => {
+              state.activeTab = "changes";
+              state.changeFilter = "reappeared";
+              render();
+            });
+            btns.append(b);
+          }
+          if (diff.usernameChanges.length) {
+            const b = doc.createElement("button");
+            b.type = "button";
+            b.className = "ft-btn sm";
+            b.textContent = "Ad De\u011fi\u015ftirenler";
+            b.addEventListener("click", () => {
+              state.activeTab = "changes";
+              state.changeFilter = "usernames";
+              render();
+            });
+            btns.append(b);
+          }
+          infoBanner.append(body, btns);
+          main.append(infoBanner);
+        }
+      }
+
+      /* 5 KPI cards */
+      const kpis = doc.createElement("div");
+      kpis.className = "ft-kpis";
+      const kpiDefs = [
+        {
+          tab: "followers", label: "Takip\u00e7i", val: diff.counts.currFollowers, delta: diff.isBaseline ? null : diff.counts.deltaFollowers,
+          sub: diff.isBaseline ? "Raporlanan: " + (targetSnap.reported?.followers ?? "-") : "+" + diff.followersGained.length + " / -" + diff.followersLost.length,
+        },
+        {
+          tab: "following", label: "Takip Edilen", val: diff.counts.currFollowing, delta: diff.isBaseline ? null : diff.counts.deltaFollowing,
+          sub: diff.isBaseline ? "Raporlanan: " + (targetSnap.reported?.following ?? "-") : "+" + diff.followingGained.length + " / -" + diff.followingLost.length,
+        },
+        {
+          tab: "notFollowingBack", label: "Geri Takip Etmeyen", val: diff.counts.currO, delta: diff.isBaseline ? null : diff.counts.deltaO,
+          sub: diff.isBaseline ? "Profil takip ediyor, o etmiyor" : "+" + diff.newNotFollowingBack.length + " yeni / -" + diff.leftNotFollowingBack.length + " \u00e7\u0131kt\u0131",
+          invertColor: true,
+        },
+        {
+          tab: "notFollowedBack", label: "Profilin Etmedikleri", val: diff.counts.currI, delta: diff.isBaseline ? null : diff.counts.deltaI,
+          sub: diff.isBaseline ? "O takip ediyor, profil etmiyor" : "+" + diff.newNotFollowedBack.length + " yeni / -" + diff.leftNotFollowedBack.length + " \u00e7\u0131kt\u0131",
+        },
+        {
+          tab: "mutual", label: "Kar\u015f\u0131l\u0131kl\u0131", val: diff.counts.currMutual, delta: diff.isBaseline ? null : diff.counts.deltaMutual,
+          sub: diff.counts.currFollowing ? "%" + Math.round((diff.counts.currMutual / diff.counts.currFollowing) * 100) + " geri takip oran\u0131" : "Kar\u015f\u0131l\u0131kl\u0131 takiple\u015fenler",
+        },
+      ];
+      for (const kd of kpiDefs) {
+        const card = doc.createElement("div");
+        card.className = "ft-kpi" + (state.activeTab === kd.tab ? " active" : "");
+        const lbl = doc.createElement("div");
+        lbl.className = "ft-kpi-label";
+        lbl.textContent = kd.label;
+        const val = doc.createElement("div");
+        val.className = "ft-kpi-val";
+        val.textContent = kd.val.toLocaleString("tr-TR");
+        if (kd.delta !== null) {
+          const d = doc.createElement("span");
+          const goodDir = kd.invertColor ? kd.delta < 0 : kd.delta > 0;
+          const badDir = kd.invertColor ? kd.delta > 0 : kd.delta < 0;
+          d.className = "ft-delta " + (goodDir ? "pos" : badDir ? "neg" : "zero");
+          d.textContent = ftFormatDelta(kd.delta);
+          val.append(d);
+        }
+        const sub = doc.createElement("div");
+        sub.className = "ft-kpi-sub";
+        sub.textContent = kd.sub;
+        card.append(lbl, val, sub);
+        card.addEventListener("click", () => {
+          state.activeTab = kd.tab;
+          state.listFilter = "all";
+          state.shownLimit = FT_PAGE_LIMIT;
+          render();
+        });
+        kpis.append(card);
+      }
+      main.append(kpis);
+
+      /* Main tabs */
+      const tabsBar = doc.createElement("div");
+      tabsBar.className = "ft-tabs";
+      const totalChanges = diff.transitions.length + diff.usernameChanges.length;
+      const tabDefs = [
+        { key: "changes", label: "De\u011fi\u015fimler", count: diff.isBaseline ? 0 : totalChanges },
+        { key: "notFollowingBack", label: "Geri Takip Etmeyen", count: diff.counts.currO },
+        { key: "notFollowedBack", label: "Profilin Etmedikleri", count: diff.counts.currI },
+        { key: "mutual", label: "Kar\u015f\u0131l\u0131kl\u0131", count: diff.counts.currMutual },
+        { key: "followers", label: "Takip\u00e7iler", count: diff.counts.currFollowers },
+        { key: "following", label: "Takip Edilenler", count: diff.counts.currFollowing },
+        { key: "history", label: "Kay\u0131t Ge\u00e7mi\u015fi", count: state.snapshots.length },
+      ];
+      for (const td of tabDefs) {
+        const btn = doc.createElement("button");
+        btn.type = "button";
+        btn.className = "ft-tab" + (state.activeTab === td.key ? " active" : "");
+        btn.textContent = td.label;
+        const num = doc.createElement("span");
+        num.className = "ft-badge-num";
+        num.textContent = String(td.count);
+        btn.append(num);
+        btn.addEventListener("click", () => {
+          state.activeTab = td.key;
+          state.listFilter = "all";
+          state.shownLimit = FT_PAGE_LIMIT;
+          render();
+        });
+        tabsBar.append(btn);
+      }
+      main.append(tabsBar);
+
+      /* Tab body */
+      if (state.activeTab === "history") {
+        renderHistoryTab(main, sel);
+      } else if (state.activeTab === "changes") {
+        renderChangesTab(main, sel);
+      } else {
+        renderStateListTab(main, sel);
+      }
+    };
+
+    const renderSearchToolbar = (parent, { showSort = false } = {}) => {
+      const bar = doc.createElement("div");
+      bar.className = "ft-toolbar";
+      const search = doc.createElement("input");
+      search.type = "search";
+      search.className = "ft-input ft-search";
+      search.placeholder = "Kullan\u0131c\u0131 ad\u0131, ad veya eski ad ile ara...";
+      search.value = state.search;
+      search.addEventListener("input", () => {
+        state.search = search.value;
+        state.shownLimit = FT_PAGE_LIMIT;
+        renderListContainer();
+      });
+      bar.append(search);
+
+      if (showSort) {
+        const sort = doc.createElement("select");
+        sort.className = "ft-select";
+        const opts = [
+          ["newFirst", "S\u0131rala: Yeni girenler \u00fcstte"],
+          ["longest", "S\u0131rala: En uzun s\u00fcredir"],
+          ["newest", "S\u0131rala: En k\u0131sa s\u00fcredir"],
+          ["alpha", "S\u0131rala: Kullan\u0131c\u0131 ad\u0131 (A-Z)"],
+        ];
+        for (const [val, text] of opts) {
+          const o = doc.createElement("option");
+          o.value = val;
+          o.textContent = text;
+          sort.append(o);
+        }
+        sort.value = state.sortBy;
+        sort.addEventListener("change", () => {
+          state.sortBy = sort.value;
+          renderListContainer();
+        });
+        bar.append(sort);
+      }
+      parent.append(bar);
+    };
+
+    let listMount = null;
+    let listRenderer = null;
+    const renderListContainer = () => {
+      if (listMount && listRenderer) {
+        listMount.textContent = "";
+        listRenderer(listMount);
+      }
+    };
+
+    const renderChangesTab = (parent, sel) => {
+      const { diff } = sel;
+      if (diff.isBaseline) {
+        const empty = doc.createElement("div");
+        empty.className = "ft-empty";
+        empty.textContent = "De\u011fi\u015fim g\u00f6rmek i\u00e7in en az iki kay\u0131t gerekir. Yeni bir tarama yapt\u0131\u011f\u0131nda t\u00fcm farklar burada listelenecek.";
+        parent.append(empty);
+        return;
+      }
+
+      const chips = doc.createElement("div");
+      chips.className = "ft-chips";
+      const chipDefs = [
+        ["all", "T\u00fcm\u00fc", diff.transitions.length, ""],
+        ["mutualBreaks", "\u00c7ift y\u00f6nl\u00fc kopma (M\u2192N)", diff.mutualBreaks.length, "critical"],
+        ["newO", "Yeni geri etmeyen", diff.newNotFollowingBack.length, "danger"],
+        ["M->O", "Takibi b\u0131rakt\u0131 (M\u2192O)", diff.byKey["M->O"].length, "danger"],
+        ["N->O", "Yeni takip / geri yok (N\u2192O)", diff.byKey["N->O"].length, "warn"],
+        ["M->I", "Profil takibi d\u00fc\u015ft\u00fc (M\u2192I)", diff.byKey["M->I"].length, ""],
+        ["followersLost", "Giden takip\u00e7iler", diff.followersLost.length, "danger"],
+        ["followersGained", "Yeni takip\u00e7iler", diff.followersGained.length, "good"],
+        ["followingLost", "D\u00fc\u015fen takipler", diff.followingLost.length, ""],
+        ["followingGained", "Yeni takip edilenler", diff.followingGained.length, "good"],
+        ["becameMutual", "Kar\u015f\u0131l\u0131kl\u0131 oldu", diff.byKey["O->M"].length + diff.byKey["I->M"].length + diff.byKey["N->M"].length, "good"],
+        ["reappeared", "Geri d\u00f6nenler", diff.reappeared.length, ""],
+        ["usernames", "Ad de\u011fi\u015ftirenler", diff.usernameChanges.length, ""],
+      ];
+      for (const [key, label, count, cls] of chipDefs) {
+        if (key !== "all" && count === 0 && state.changeFilter !== key) continue;
+        const chip = doc.createElement("button");
+        chip.type = "button";
+        chip.className = "ft-chip " + cls + (state.changeFilter === key ? " active" : "");
+        chip.textContent = label + " (" + count + ")";
+        chip.addEventListener("click", () => {
+          state.changeFilter = key;
+          state.shownLimit = FT_PAGE_LIMIT;
+          render();
+        });
+        chips.append(chip);
+      }
+      parent.append(chips);
+      renderSearchToolbar(parent, { showSort: false });
+
+      listMount = doc.createElement("div");
+      parent.append(listMount);
+      listRenderer = mount => {
+        if (state.changeFilter === "usernames") {
+          const items = diff.usernameChanges.filter(c => matchesSearch(c.id, c.from + " " + c.to));
+          if (!items.length) {
+            const empty = doc.createElement("div");
+            empty.className = "ft-empty";
+            empty.textContent = "Bu aralıkta kullan\u0131c\u0131 ad\u0131 de\u011fi\u015fikli\u011fi yok.";
+            mount.append(empty);
+            return;
+          }
+          const list = doc.createElement("div");
+          list.className = "ft-list";
+          for (const ch of items.slice(0, state.shownLimit)) {
+            list.append(buildUserRow({
+              id: ch.id,
+              badges: [{ tone: "info", text: "@" + ch.from + " \u2192 @" + ch.to }],
+              subtitle: "Kullan\u0131c\u0131 ad\u0131 de\u011fi\u015fti (ayn\u0131 hesap ID: " + ch.id + ")",
+            }));
+          }
+          mount.append(list);
+          return;
+        }
+
+        const items = getFilteredTransitions(diff);
+        const unameItems = state.changeFilter === "all"
+          ? diff.usernameChanges.filter(c => matchesSearch(c.id, c.from + " " + c.to))
+          : [];
+        if (!items.length && !unameItems.length) {
+          const empty = doc.createElement("div");
+          empty.className = "ft-empty";
+          empty.textContent = (diff.transitions.length || diff.usernameChanges.length)
+            ? "Arama veya filtreyle e\u015fle\u015fen de\u011fi\u015fim yok."
+            : "Bu iki kay\u0131t aras\u0131nda hi\u00e7 takip veya takip\u00e7i de\u011fi\u015fimi olmam\u0131\u015f.";
+          mount.append(empty);
+          return;
+        }
+
+        const sliced = items.slice(0, state.shownLimit);
+        const list = doc.createElement("div");
+        list.className = "ft-list";
+        let lastKey = null;
+        for (const tr of sliced) {
+          if (state.changeFilter === "all" && tr.key !== lastKey) {
+            lastKey = tr.key;
+            const gh = doc.createElement("div");
+            gh.className = "ft-group-title";
+            gh.textContent = tr.meta.label + " (" + diff.byKey[tr.key].length + ")";
+            list.append(gh);
+          }
+          const badges = [{ tone: tr.meta.tone, text: tr.meta.shortLabel, title: tr.meta.detail }];
+          if (tr.reappeared) {
+            badges.push({
+              tone: "info",
+              text: "Geri d\u00f6nd\u00fc",
+              title: ftFormatShortDate(tr.reappeared.lostAt) + " tarihinde kaybolmu\u015ftu (dondurup a\u00e7m\u0131\u015f olabilir)",
+            });
+          }
+          list.append(buildUserRow({
+            id: tr.id,
+            badges,
+            subtitle: tr.meta.detail,
+            canCheck: !!tr.meta.canCheckAccount,
+          }));
+        }
+        if (unameItems.length && items.length <= state.shownLimit) {
+          const gh = doc.createElement("div");
+          gh.className = "ft-group-title";
+          gh.textContent = "Kullan\u0131c\u0131 ad\u0131 de\u011fi\u015ftirenler (" + unameItems.length + ")";
+          list.append(gh);
+          for (const ch of unameItems) {
+            list.append(buildUserRow({
+              id: ch.id,
+              badges: [{ tone: "info", text: "@" + ch.from + " \u2192 @" + ch.to }],
+              subtitle: "Kullan\u0131c\u0131 ad\u0131 de\u011fi\u015fti (ayn\u0131 hesap ID: " + ch.id + ")",
+            }));
+          }
+        }
+        mount.append(list);
+
+        if (items.length > state.shownLimit) {
+          const more = doc.createElement("button");
+          more.type = "button";
+          more.className = "ft-btn ft-more";
+          more.textContent = "Daha fazla g\u00f6ster (" + Math.min(FT_PAGE_LIMIT, items.length - state.shownLimit) + " / " + (items.length - state.shownLimit) + " kald\u0131)";
+          more.addEventListener("click", () => {
+            state.shownLimit += FT_PAGE_LIMIT;
+            renderListContainer();
+          });
+          mount.append(more);
+        }
+      };
+      renderListContainer();
+    };
+
+    const renderStateListTab = (parent, sel) => {
+      const { diff, upToTarget } = sel;
+      const tabKey = state.activeTab;
+
+      const chips = doc.createElement("div");
+      chips.className = "ft-chips";
+      const defs = [["all", "T\u00fcm\u00fc", ""]];
+      if (!diff.isBaseline) {
+        defs.push(["new", "Bu aralıkta yeni", tabKey === "notFollowingBack" ? "danger" : "good"]);
+        if (tabKey === "notFollowingBack") {
+          if (diff.byKey["M->O"].length) defs.push(["M->O", "Takibi b\u0131rakt\u0131 (" + diff.byKey["M->O"].length + ")", "danger"]);
+          if (diff.byKey["N->O"].length) defs.push(["N->O", "Yeni takip edildi (" + diff.byKey["N->O"].length + ")", "warn"]);
+        } else if (tabKey === "notFollowedBack") {
+          if (diff.byKey["M->I"].length) defs.push(["M->I", "Profil takibi d\u00fc\u015ft\u00fc (" + diff.byKey["M->I"].length + ")", ""]);
+          if (diff.byKey["N->I"].length) defs.push(["N->I", "Yeni takip\u00e7i (" + diff.byKey["N->I"].length + ")", "good"]);
+        }
+      }
+      defs.push(["private", "Gizli hesaplar", ""], ["verified", "Onayl\u0131 hesaplar", ""]);
+      for (const [key, label, cls] of defs) {
+        const chip = doc.createElement("button");
+        chip.type = "button";
+        chip.className = "ft-chip " + cls + (state.listFilter === key ? " active" : "");
+        chip.textContent = label;
+        chip.addEventListener("click", () => {
+          state.listFilter = key;
+          state.shownLimit = FT_PAGE_LIMIT;
+          render();
+        });
+        chips.append(chip);
+      }
+      parent.append(chips);
+      renderSearchToolbar(parent, { showSort: tabKey === "notFollowingBack" || tabKey === "notFollowedBack" || tabKey === "mutual" });
+
+      listMount = doc.createElement("div");
+      parent.append(listMount);
+      listRenderer = mount => {
+        const items = getFilteredStateList(diff, upToTarget);
+        if (!items.length) {
+          const empty = doc.createElement("div");
+          empty.className = "ft-empty";
+          empty.textContent = "Bu g\u00f6r\u00fcn\u00fcmde listelenecek hesap yok.";
+          mount.append(empty);
+          return;
+        }
+        const list = doc.createElement("div");
+        list.className = "ft-list";
+        for (const item of items.slice(0, state.shownLimit)) {
+          const badges = [];
+          if (item.isNewInTab && item.transition) {
+            badges.push({ tone: item.transition.meta.tone, text: "YEN\u0130 \u00b7 " + item.transition.meta.label });
+          } else if (tabKey === "followers") {
+            const isMut = diff.curr.followingSet.has(item.id);
+            badges.push({ tone: isMut ? "good" : "info", text: isMut ? "Kar\u015f\u0131l\u0131kl\u0131" : "Profil takip etmiyor" });
+          } else if (tabKey === "following") {
+            const isMut = diff.curr.followersSet.has(item.id);
+            badges.push({ tone: isMut ? "good" : "danger", text: isMut ? "Kar\u015f\u0131l\u0131kl\u0131" : "Geri takip etmiyor" });
+          }
+          let subtitle = "";
+          if (item.streak) {
+            const since = item.streak.sinceFirst
+              ? "\u0130lk kay\u0131ttan beri (" + item.streak.scans + " tarama)"
+              : item.streak.scans + " taramad\u0131r \u00b7 " + ftFormatShortDate(item.streak.sinceAt) + " tarihinden beri";
+            const via = item.streak.enteredFrom === "M" && tabKey === "notFollowingBack"
+              ? " (kar\u015f\u0131l\u0131kl\u0131yken takibi b\u0131rakt\u0131)"
+              : item.streak.enteredFrom === "N" && tabKey === "notFollowingBack"
+                ? " (yeni takip edildi)"
+                : "";
+            subtitle = since + via;
+          }
+          list.append(buildUserRow({ id: item.id, badges, subtitle }));
+        }
+        mount.append(list);
+
+        if (items.length > state.shownLimit) {
+          const more = doc.createElement("button");
+          more.type = "button";
+          more.className = "ft-btn ft-more";
+          more.textContent = "Daha fazla g\u00f6ster (" + Math.min(FT_PAGE_LIMIT, items.length - state.shownLimit) + " / " + (items.length - state.shownLimit) + " kald\u0131)";
+          more.addEventListener("click", () => {
+            state.shownLimit += FT_PAGE_LIMIT;
+            renderListContainer();
+          });
+          mount.append(more);
+        }
+      };
+      renderListContainer();
+    };
+
+    const renderHistoryTab = (parent, sel) => {
+      const wrap = doc.createElement("div");
+      wrap.className = "ft-table-wrap";
+      const table = doc.createElement("table");
+      table.className = "ft-table";
+      const thead = doc.createElement("thead");
+      const hrow = doc.createElement("tr");
+      for (const col of ["Tarih / Saat", "Takip\u00e7i", "Takip", "Geri Etmeyen", "Profil Etmiyor", "Yeni Geri Etmeyen", "\u00c7ift Kopma", "Durum", "Not", "\u0130\u015flemler"]) {
+        const th = doc.createElement("th");
+        th.textContent = col;
+        hrow.append(th);
+      }
+      thead.append(hrow);
+      const tbody = doc.createElement("tbody");
+
+      for (let idx = state.snapshots.length - 1; idx >= 0; idx--) {
+        const snap = state.snapshots[idx];
+        const prev = ftFindPreviousComplete(state.snapshots, idx);
+        const snapDiff = ftComputeDiff(prev, snap, state.snapshots);
+        const tr = doc.createElement("tr");
+        if (snap.id === sel.targetSnap?.id || snap.id === sel.baseSnap?.id) tr.className = "selected";
+
+        const tdDate = doc.createElement("td");
+        tdDate.textContent = ftFormatDateTime(snap.at);
+        if (snap.id === sel.targetSnap?.id) {
+          const b = doc.createElement("span");
+          b.className = "ft-tag info";
+          b.style.marginLeft = "6px";
+          b.textContent = "Hedef";
+          tdDate.append(b);
+        } else if (snap.id === sel.baseSnap?.id) {
+          const b = doc.createElement("span");
+          b.className = "ft-tag muted";
+          b.style.marginLeft = "6px";
+          b.textContent = "Baz";
+          tdDate.append(b);
+        }
+
+        const tdFol = doc.createElement("td");
+        tdFol.textContent = snapDiff.counts.currFollowers + (snapDiff.isBaseline ? "" : " (" + ftFormatDelta(snapDiff.counts.deltaFollowers) + ")");
+
+        const tdFing = doc.createElement("td");
+        tdFing.textContent = snapDiff.counts.currFollowing + (snapDiff.isBaseline ? "" : " (" + ftFormatDelta(snapDiff.counts.deltaFollowing) + ")");
+
+        const tdO = doc.createElement("td");
+        tdO.textContent = String(snapDiff.counts.currO);
+
+        const tdI = doc.createElement("td");
+        tdI.textContent = String(snapDiff.counts.currI);
+
+        const tdNewO = doc.createElement("td");
+        if (snapDiff.isBaseline) {
+          tdNewO.textContent = "\u2014";
+        } else {
+          const b = doc.createElement("span");
+          b.className = "ft-tag " + (snapDiff.byKey["M->O"].length ? "danger" : snapDiff.newNotFollowingBack.length ? "warn" : "good");
+          b.textContent = snapDiff.newNotFollowingBack.length ? "+" + snapDiff.newNotFollowingBack.length : "0";
+          tdNewO.append(b);
+        }
+
+        const tdBreak = doc.createElement("td");
+        if (snapDiff.isBaseline) {
+          tdBreak.textContent = "\u2014";
+        } else {
+          const b = doc.createElement("span");
+          b.className = "ft-tag " + (snapDiff.mutualBreaks.length ? "critical" : "muted");
+          b.textContent = String(snapDiff.mutualBreaks.length);
+          tdBreak.append(b);
+        }
+
+        const tdStatus = doc.createElement("td");
+        const isComp = snap.complete?.followers !== false && snap.complete?.following !== false;
+        const stTag = doc.createElement("span");
+        stTag.className = "ft-tag " + (isComp ? "good" : "warn");
+        stTag.textContent = isComp ? "Tam" : "Eksik";
+        if (!isComp && snap.warnings?.length) stTag.title = snap.warnings.join(" ");
+        tdStatus.append(stTag);
+
+        const tdNote = doc.createElement("td");
+        const noteBtn = doc.createElement("button");
+        noteBtn.type = "button";
+        noteBtn.className = "ft-btn sm";
+        noteBtn.textContent = snap.note ? snap.note : "+ Not";
+        noteBtn.addEventListener("click", async () => {
+          const next = tab.prompt("Bu kay\u0131t i\u00e7in k\u0131sa not:", snap.note || "");
+          if (next === null) return;
+          await ftStore.updateSnapshotNote(state.profile.id, snap.id, next);
+          await resolveTarget();
+          render();
+        });
+        tdNote.append(noteBtn);
+
+        const tdAct = doc.createElement("td");
+        tdAct.style.cssText = "white-space:nowrap;display:flex;gap:6px";
+        const inspectBtn = doc.createElement("button");
+        inspectBtn.type = "button";
+        inspectBtn.className = "ft-btn sm";
+        inspectBtn.textContent = "\u0130ncele";
+        inspectBtn.addEventListener("click", () => {
+          state.targetSnapId = snap.id;
+          state.baseSnapId = prev ? prev.id : "";
+          state.activeTab = prev ? "changes" : "notFollowingBack";
+          render();
+        });
+        tdAct.append(inspectBtn);
+
+        if (sel.targetSnap && snap.at < sel.targetSnap.at) {
+          const baseBtn = doc.createElement("button");
+          baseBtn.type = "button";
+          baseBtn.className = "ft-btn sm";
+          baseBtn.textContent = "Baz Se\u00e7";
+          baseBtn.addEventListener("click", () => {
+            state.baseSnapId = snap.id;
+            state.activeTab = "changes";
+            render();
+          });
+          tdAct.append(baseBtn);
+        }
+
+        const delBtn = doc.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "ft-btn danger sm";
+        delBtn.textContent = "Sil";
+        delBtn.addEventListener("click", async () => {
+          if (!tab.confirm(ftFormatDateTime(snap.at) + " kayd\u0131 silinsin mi?")) return;
+          await ftStore.deleteSnapshot(state.profile.id, snap.id);
+          await resolveTarget();
+          render();
+        });
+        tdAct.append(delBtn);
+
+        tr.append(tdDate, tdFol, tdFing, tdO, tdI, tdNewO, tdBreak, tdStatus, tdNote, tdAct);
+        tbody.append(tr);
+      }
+
+      table.append(thead, tbody);
+      wrap.append(table);
+      parent.append(wrap);
+    };
+
+    render();
+  }
+
+  function showFollowTracker(tab, targetRef) {
+    if (typeof tab.__ftCleanup === "function") {
+      try {
+        tab.__ftCleanup();
+      } catch (ignored) {}
+      tab.__ftCleanup = null;
+    }
+    const shown = targetRef ? ftRenderProfile(tab, targetRef) : ftRenderDashboard(tab);
+    return shown.catch(error => reportInTab(tab, error, "Takip Takibi a\u00e7\u0131lamad\u0131."));
+  }
+
+  function openFollowTracker(username = null) {
+    const clean = username ? String(username).trim().replace(/^@+/, "") : "";
+    if (AUTO_START) {
+      const url = GALLERY_PAGE + "follows" + (clean ? "/" + clean : "");
+      if (!window.open(url, "_blank")) alert(POPUPS_BLOCKED);
+      return;
+    }
+    const tab = openLoadingTab();
+    if (!tab) return;
+    showFollowTracker(tab, clean || null);
+  }
+
   /* ---------- Start ---------- */
 
   /* Each bookmarklet click turns the buttons on or off. */
@@ -4200,6 +7407,8 @@
     if (typeof GM_registerMenuCommand === "function" && !window.__instagramDownloaderMenu) {
       window.__instagramDownloaderMenu = true;
       GM_registerMenuCommand("Downloads", () => openDownloads(DOWNLOADS_SITE));
+      GM_registerMenuCommand("Takip Takibi", () => openFollowTracker(profileOfPage()));
+      GM_registerMenuCommand("Takip Takibi (T\u00fcm Profiller)", () => openFollowTracker(null));
     }
     const gallery = galleryOfPage();
     if (gallery) {

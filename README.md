@@ -26,6 +26,20 @@ highlights and profile pictures, at the largest size Instagram has.
   downloaded, newest first. Each line has a small picture, the account, the caption, the time
   and a link, and the list can be searched. Forgetting a line makes its button plain again; the
   file stays where it is.
+- **Follow & follower tracker (`Takip Takibi`)**: click the round button beside a profile's
+  following/followers counts (or choose **Takip Takibi** / **Takip Takibi (Tüm Profiller)** in
+  Tampermonkey's menu) to open a standalone tracker tab. Each scan is saved as a timestamped
+  snapshot per profile (keyed by immutable Instagram user ID, so username changes are detected
+  without false unfollows). Compare the latest scan—or any two snapshots—across all 12
+  relationship transitions, including:
+  - Accounts the profile follows who don't follow back (`Geri Takip Etmeyen`) and the reverse
+    (`Profilin Etmedikleri`), with duration streaks and search/filters.
+  - Per-scan alert for anyone newly entering the "not following back" list (split by unfollowed
+    vs. newly followed).
+  - Mutual breaks (`M → N`), where someone both unfollowed and stopped being followed at the
+    same time (soft-block, block, or account deactivation), with an optional per-row account
+    status check and reactivation detection.
+  - Full snapshot history, per-account timeline modal, JSON backup/import, and CSV export.
 
 ## Install
 
