@@ -5211,18 +5211,20 @@
   /* ---------- Follow tracker: Instagram API client ---------- */
 
   const FT_SPEED_MODES = {
-    fast: { key: "fast", label: "H\u0131zl\u0131", pageSize: 100, delayRange: [350, 650], estSecPerPage: 0.75 },
-    balanced: { key: "balanced", label: "Dengeli", pageSize: 100, delayRange: [900, 1400], estSecPerPage: 1.45 },
-    safe: { key: "safe", label: "G\u00fcvenli", pageSize: 50, delayRange: [1500, 2400], estSecPerPage: 2.25 },
+    fast: { key: "fast", label: "H\u0131zl\u0131", pageSize: 50, delayRange: [250, 450], estSecPerPage: 0.6 },
+    balanced: { key: "balanced", label: "Dengeli", pageSize: 50, delayRange: [700, 1100], estSecPerPage: 1.2 },
+    safe: { key: "safe", label: "G\u00fcvenli", pageSize: 50, delayRange: [1400, 2200], estSecPerPage: 2.1 },
   };
   const FT_SPEED_KEY = "instagramDownloader.ftSpeed";
-  const FT_PAGE_SIZE = 100;
-  const FT_DELAY_MIN = 350;
-  const FT_DELAY_MAX = 650;
+  const FT_PAGE_SIZE = 50;
+  const FT_DELAY_MIN = 250;
+  const FT_DELAY_MAX = 450;
   const FT_BACKOFF_MS = [15000, 30000, 60000];
   const FT_LARGE_ACCOUNT_THRESHOLD = 4000;
-  const FT_VERIFY_BATCH = 100;
+  const FT_VERIFY_BATCH = 25;
   const FT_VERIFY_MAX_PER_SIDE = 1500;
+  const FT_INDIVIDUAL_VERIFY_MAX = 60;
+  const FT_QUERY_VERIFY_MAX = 30;
 
   function ftGetSpeedMode() {
     try {
@@ -5259,26 +5261,52 @@
   }
 
   let ftCachedViewerId = null;
+  let ftVerifiedViewerInTab = false;
   function ftExtractViewerIdFromText(text) {
     if (!text) return null;
-    const match = text.match(/"(?:viewerId|USER_ID|ACCOUNT_ID|actorID)"\s*:\s*"(\d+)"/)?.[1];
-    return match && match !== "0" ? match : null;
+    const regex = /"(?:viewerId|USER_ID|ACCOUNT_ID|actorID|ds_user_id)"\s*:\s*"(\d+)"/g;
+    for (const m of text.matchAll(regex)) {
+      if (m[1] && m[1] !== "0") return m[1];
+    }
+    return null;
   }
 
   async function ftEnsureViewerId() {
-    const existing = ftViewerId();
-    if (existing) return existing;
+    const cookie = typeof document !== "undefined" && typeof document.cookie === "string" ? document.cookie : "";
+    const fromCookie = cookie.match(/(?:^|;\s*)ds_user_id=(\d+)/)?.[1];
+    if (fromCookie) {
+      ftVerifiedViewerInTab = true;
+      ftSaveViewerId(fromCookie);
+      return fromCookie;
+    }
+    if (ftVerifiedViewerInTab && ftCachedViewerId) return ftCachedViewerId;
+    try {
+      const cu = await fetch("/api/v1/accounts/current_user/?edit=true", {
+        credentials: "include",
+        headers: ftApiHeaders(),
+      }).catch(() => null);
+      if (cu?.ok) {
+        const data = await cu.json().catch(() => null);
+        const pk = data?.user?.pk_id ?? data?.user?.pk ?? data?.user?.id;
+        if (pk && String(pk) !== "0") {
+          ftVerifiedViewerInTab = true;
+          ftSaveViewerId(String(pk));
+          return String(pk);
+        }
+      }
+    } catch (ignored) {}
     try {
       const res = await fetch("/", { credentials: "include" });
       if (res.ok) {
         const found = ftExtractViewerIdFromText(await res.text());
         if (found) {
+          ftVerifiedViewerInTab = true;
           ftSaveViewerId(found);
           return found;
         }
       }
     } catch (ignored) {}
-    return null;
+    return ftViewerId();
   }
 
   const FT_VIEWER_KEY = "instagramDownloader.igViewerId";
@@ -5508,13 +5536,29 @@
 
   function ftExtractCountsFromHtml(html) {
     if (!html) return { followers: null, following: null };
-    const fol = html.match(/"edge_followed_by"\s*:\s*\{\s*"count"\s*:\s*(\d+)/)?.[1] ||
-      html.match(/"follower_count"\s*:\s*(\d+)/)?.[1];
-    const fing = html.match(/"edge_follow"\s*:\s*\{\s*"count"\s*:\s*(\d+)/)?.[1] ||
-      html.match(/"following_count"\s*:\s*(\d+)/)?.[1];
+    let followers = html.match(/"edge_followed_by"\s*:\s*\{\s*"count"\s*:\s*(\d+)/)?.[1] ??
+      html.match(/"follower_count"\s*:\s*(\d+)/)?.[1] ?? null;
+    let following = html.match(/"edge_follow"\s*:\s*\{\s*"count"\s*:\s*(\d+)/)?.[1] ??
+      html.match(/"following_count"\s*:\s*(\d+)/)?.[1] ?? null;
+    if (followers === null || following === null) {
+      const meta = html.match(/<meta[^>]+(?:name|property)=["'](?:description|og:description)["'][^>]+content=["']([^"']+)["']/i)?.[1] || "";
+      const parseNum = raw => {
+        if (!raw) return null;
+        const clean = raw.replace(/[.,\s]/g, "");
+        return /^\d+$/.test(clean) ? Number(clean) : null;
+      };
+      if (followers === null) {
+        const mFol = meta.match(/([\d.,]+)\s+(?:Followers|Takip\u00e7i)/i)?.[1];
+        if (mFol) followers = parseNum(mFol);
+      }
+      if (following === null) {
+        const mFing = meta.match(/([\d.,]+)\s+(?:Following|Takip(?:\s+edilen)?)(?!\u00e7)/i)?.[1];
+        if (mFing) following = parseNum(mFing);
+      }
+    }
     return {
-      followers: fol !== undefined ? Number(fol) : null,
-      following: fing !== undefined ? Number(fing) : null,
+      followers: followers !== null ? Number(followers) : null,
+      following: following !== null ? Number(following) : null,
     };
   }
 
@@ -5824,7 +5868,6 @@
 
       const pageCount = controller.pageSize || FT_PAGE_SIZE;
       const url = "/api/v1/friendships/" + encodeURIComponent(userId) + "/" + kind + "/?count=" + pageCount +
-        "&rank_token=" + encodeURIComponent(listState.rankToken) +
         (kind === "followers" ? "&search_surface=follow_list_page" : "") +
         (listState.nextMaxId ? "&max_id=" + encodeURIComponent(listState.nextMaxId) : "");
 
@@ -5878,7 +5921,7 @@
 
       listState.page++;
       for (const user of data.users) {
-        const id = String(user?.pk ?? user?.id ?? "").trim();
+        const id = String(user?.pk_id ?? user?.id ?? user?.pk ?? "").trim();
         if (!id) continue;
         listState.usersMap.set(id, {
           pk: id,
@@ -5906,55 +5949,178 @@
     return listState;
   }
 
-  /* For the viewer's own profile, verifies asymmetric (one-sided) entries against Instagram's
-     authoritative /api/v1/friendships/show_many/ batch endpoint so pagination cursor drift never
-     causes false "not following" or "not following back" classifications. */
-  async function ftVerifyOwnFriendships(followersMap, followingMap, controller) {
-    const onlyFollowers = [...followersMap.keys()].filter(id => !followingMap.has(id)).slice(0, FT_VERIFY_MAX_PER_SIDE);
-    const onlyFollowing = [...followingMap.keys()].filter(id => !followersMap.has(id)).slice(0, FT_VERIFY_MAX_PER_SIDE);
-    const toCheck = [...onlyFollowers, ...onlyFollowing];
-    if (!toCheck.length) return 0;
-    let fixed = 0;
-    const headers = {
-      ...ftApiHeaders(),
-      "Content-Type": "application/x-www-form-urlencoded",
-    };
-    for (let i = 0; i < toCheck.length; i += FT_VERIFY_BATCH) {
-      const progressBase = { phase: "verify", fetched: i, expected: toCheck.length, page: Math.floor(i / FT_VERIFY_BATCH) + 1 };
-      await controller.waitIfPaused(progressBase);
-      controller.notify({
-        ...progressBase,
-        message: "\u0130li\u015fkiler do\u011frulan\u0131yor: " + i + " / " + toCheck.length + "...",
-      });
-      const chunk = toCheck.slice(i, i + FT_VERIFY_BATCH);
-      const body = new URLSearchParams({ user_ids: chunk.join(",") }).toString();
-      const response = await fetch("/api/v1/friendships/show_many/", {
-        method: "POST",
-        credentials: "include",
-        headers,
-        body,
-      }).catch(() => null);
-      if (!response || !response.ok) break;
-      const data = await response.json().catch(() => null);
-      const statuses = data?.friendship_statuses;
-      if (!statuses || typeof statuses !== "object") break;
-      for (const id of chunk) {
-        const st = statuses[id];
-        if (!st || typeof st !== "object") continue;
-        if (st.following === true && !followingMap.has(id) && followersMap.has(id)) {
-          followingMap.set(id, followersMap.get(id));
-          fixed++;
+  /* Cross-checks one-sided (asymmetric) accounts via a 3-tier verification chain so pagination
+     cursor drops on Instagram's /following/ or /followers/ lists never produce false one-sided rows:
+     1) Own profile: POST /api/v1/friendships/show_many/ (25/batch with CSRF + X-Requested-With)
+     2) Own profile fallback: GET /api/v1/friendships/show/<id>/ for unverified asymmetric accounts
+     3) Any profile (or final fallback): GET /api/v1/friendships/<profileId>/<kind>/?query=<username> */
+  async function ftVerifyFriendships(meta, followersMap, followingMap, controller) {
+    const info = { ran: false, fixed: 0, methods: [], showManyStatus: null };
+    const getOnlyFollowers = () => [...followersMap.keys()].filter(id => !followingMap.has(id));
+    const getOnlyFollowing = () => [...followingMap.keys()].filter(id => !followersMap.has(id));
+
+    const verifiedFollowing = new Set();
+    const verifiedFollowedBy = new Set();
+
+    /* Tier 1 (Own profile): batch POST show_many */
+    if (meta.isOwn) {
+      const batchTargets = [
+        ...getOnlyFollowers().slice(0, FT_VERIFY_MAX_PER_SIDE),
+        ...getOnlyFollowing().slice(0, FT_VERIFY_MAX_PER_SIDE),
+      ];
+      if (batchTargets.length) {
+        info.ran = true;
+        const headers = {
+          ...ftApiHeaders(),
+          "X-Requested-With": "XMLHttpRequest",
+          "Content-Type": "application/x-www-form-urlencoded",
+        };
+        let usedShowMany = false;
+        for (let i = 0; i < batchTargets.length; i += FT_VERIFY_BATCH) {
+          const progressBase = { phase: "verify", fetched: i, expected: batchTargets.length, page: Math.floor(i / FT_VERIFY_BATCH) + 1 };
+          await controller.waitIfPaused(progressBase);
+          controller.notify({
+            ...progressBase,
+            message: "\u0130li\u015fkiler do\u011frulan\u0131yor: " + i + " / " + batchTargets.length + "...",
+          });
+          const chunk = batchTargets.slice(i, i + FT_VERIFY_BATCH);
+          const body = new URLSearchParams({ user_ids: chunk.join(",") }).toString();
+          const response = await fetch("/api/v1/friendships/show_many/", {
+            method: "POST",
+            credentials: "include",
+            headers,
+            body,
+          }).catch(() => null);
+          info.showManyStatus = response ? response.status : 0;
+          if (!response || !response.ok) break;
+          const data = await response.json().catch(() => null);
+          const statuses = data?.friendship_statuses;
+          if (!statuses || typeof statuses !== "object") break;
+          usedShowMany = true;
+          for (const id of chunk) {
+            const st = statuses[id];
+            if (!st || typeof st !== "object") continue;
+            if (typeof st.following === "boolean") {
+              verifiedFollowing.add(id);
+              if (st.following === true && !followingMap.has(id) && followersMap.has(id)) {
+                followingMap.set(id, followersMap.get(id));
+                info.fixed++;
+              }
+            }
+            if (typeof st.followed_by === "boolean") {
+              verifiedFollowedBy.add(id);
+              if (st.followed_by === true && !followersMap.has(id) && followingMap.has(id)) {
+                followersMap.set(id, followingMap.get(id));
+                info.fixed++;
+              }
+            }
+          }
+          if (i + FT_VERIFY_BATCH < batchTargets.length) {
+            await controller.sleep(200, { phase: "verify", fetched: Math.min(batchTargets.length, i + FT_VERIFY_BATCH), expected: batchTargets.length, page: progressBase.page });
+          }
         }
-        if (st.followed_by === true && !followersMap.has(id) && followingMap.has(id)) {
-          followersMap.set(id, followingMap.get(id));
-          fixed++;
-        }
+        if (usedShowMany) info.methods.push("show_many");
       }
-      if (i + FT_VERIFY_BATCH < toCheck.length) {
-        await controller.sleep(250, { phase: "verify", fetched: Math.min(toCheck.length, i + FT_VERIFY_BATCH), expected: toCheck.length, page: progressBase.page });
+
+      /* Tier 2 (Own profile): direct GET /api/v1/friendships/show/<id>/ for remaining unverified entries */
+      const unverifiedFol = getOnlyFollowers().filter(id => !verifiedFollowing.has(id)).slice(0, FT_INDIVIDUAL_VERIFY_MAX);
+      const remainOnlyFing = getOnlyFollowing().filter(id => !verifiedFollowedBy.has(id));
+      const checkFingViaShow = remainOnlyFing.length <= FT_INDIVIDUAL_VERIFY_MAX
+        ? remainOnlyFing
+        : (typeof meta.reportedFollowers === "number" && followersMap.size < meta.reportedFollowers
+          ? remainOnlyFing.slice(0, FT_INDIVIDUAL_VERIFY_MAX) : []);
+      const showQueue = [...new Set([...unverifiedFol, ...checkFingViaShow])];
+      if (showQueue.length) {
+        info.ran = true;
+        let usedShow = false;
+        for (let i = 0; i < showQueue.length; i++) {
+          const id = showQueue[i];
+          const progressBase = { phase: "verify", fetched: i, expected: showQueue.length, page: i + 1 };
+          await controller.waitIfPaused(progressBase);
+          controller.notify({
+            ...progressBase,
+            message: "Tek tarafl\u0131 ili\u015fkiler do\u011frulan\u0131yor: " + (i + 1) + " / " + showQueue.length + "...",
+          });
+          const res = await fetch("/api/v1/friendships/show/" + encodeURIComponent(id) + "/", {
+            credentials: "include",
+            headers: ftApiHeaders(),
+          }).catch(() => null);
+          if (!res || res.status === 429) break;
+          if (!res.ok) continue;
+          const st = await res.json().catch(() => null);
+          if (!st || typeof st !== "object") continue;
+          usedShow = true;
+          if (typeof st.following === "boolean") {
+            verifiedFollowing.add(id);
+            if (st.following === true && !followingMap.has(id) && followersMap.has(id)) {
+              followingMap.set(id, followersMap.get(id));
+              info.fixed++;
+            }
+          }
+          if (typeof st.followed_by === "boolean") {
+            verifiedFollowedBy.add(id);
+            if (st.followed_by === true && !followersMap.has(id) && followingMap.has(id)) {
+              followersMap.set(id, followingMap.get(id));
+              info.fixed++;
+            }
+          }
+          if (i + 1 < showQueue.length) {
+            await controller.sleep(150, { phase: "verify", fetched: i + 1, expected: showQueue.length, page: i + 1 });
+          }
+        }
+        if (usedShow) info.methods.push("show");
       }
     }
-    return fixed;
+
+    /* Tier 3 (Any profile, or final fallback if show_many/show didn't verify): server-side ?query=<username> */
+    const querySide = async (ids, sourceMap, targetMap, targetKind) => {
+      if (!ids.length) return false;
+      info.ran = true;
+      let usedQuery = false;
+      for (let i = 0; i < ids.length; i++) {
+        const id = ids[i];
+        const user = sourceMap.get(id);
+        if (!user?.username) continue;
+        const progressBase = { phase: "verify", fetched: i, expected: ids.length, page: i + 1 };
+        await controller.waitIfPaused(progressBase);
+        controller.notify({
+          ...progressBase,
+          message: "Liste arama do\u011frulamas\u0131 (" + (i + 1) + " / " + ids.length + ")...",
+        });
+        const url = "/api/v1/friendships/" + encodeURIComponent(meta.id) + "/" + targetKind +
+          "/?count=12&query=" + encodeURIComponent(user.username);
+        const res = await fetch(url, { credentials: "include", headers: ftApiHeaders() }).catch(() => null);
+        if (!res || res.status === 429) break;
+        if (!res.ok) continue;
+        const data = await res.json().catch(() => null);
+        if (!Array.isArray(data?.users)) continue;
+        usedQuery = true;
+        const found = data.users.some(item => String(item?.pk_id ?? item?.id ?? item?.pk ?? "") === id);
+        if (found && !targetMap.has(id)) {
+          targetMap.set(id, user);
+          info.fixed++;
+        }
+        if (i + 1 < ids.length) {
+          await controller.sleep(180, { phase: "verify", fetched: i + 1, expected: ids.length, page: i + 1 });
+        }
+      }
+      return usedQuery;
+    };
+
+    const unverifiedOnlyFollowers = getOnlyFollowers().filter(id => !verifiedFollowing.has(id));
+    if (unverifiedOnlyFollowers.length > 0 && unverifiedOnlyFollowers.length <= FT_QUERY_VERIFY_MAX) {
+      if (await querySide(unverifiedOnlyFollowers, followersMap, followingMap, "following")) {
+        info.methods.push("query:following");
+      }
+    }
+    const unverifiedOnlyFollowing = getOnlyFollowing().filter(id => !verifiedFollowedBy.has(id));
+    if (unverifiedOnlyFollowing.length > 0 && unverifiedOnlyFollowing.length <= FT_QUERY_VERIFY_MAX) {
+      if (await querySide(unverifiedOnlyFollowing, followingMap, followersMap, "followers")) {
+        info.methods.push("query:followers");
+      }
+    }
+
+    return info;
   }
 
   /* Runs a complete followers + following scan for username. On interruption or rate-limit failure,
@@ -5981,12 +6147,21 @@
         await controller.sleep(minDelay, { phase: "following", fetched: ctx.following.usersMap.size, expected: ctx.meta.reportedFollowing, page: ctx.following.page });
         await ftFetchFriendshipList(ctx.meta.id, "following", ctx.meta.reportedFollowing, controller, ctx.following);
       }
-      let verifiedFixes = 0;
-      if (ctx.meta.isOwn && !controller.cancelled) {
-        verifiedFixes = await ftVerifyOwnFriendships(ctx.followers.usersMap, ctx.following.usersMap, controller);
+      let verifyInfo = { ran: false, fixed: 0, methods: [], showManyStatus: null };
+      if (!controller.cancelled) {
+        verifyInfo = await ftVerifyFriendships(ctx.meta, ctx.followers.usersMap, ctx.following.usersMap, controller);
       }
       const followersUsers = [...ctx.followers.usersMap.values()];
       const followingUsers = [...ctx.following.usersMap.values()];
+      console.info("[Instagram Downloader] Takip tarama \u00f6zeti:", {
+        username: ctx.meta.username,
+        isOwn: ctx.meta.isOwn,
+        followers: followersUsers.length,
+        following: followingUsers.length,
+        reportedFollowers: ctx.meta.reportedFollowers,
+        reportedFollowing: ctx.meta.reportedFollowing,
+        verify: verifyInfo,
+      });
       const quality = ftDetectSnapshotQuality(
         { followers: ctx.meta.reportedFollowers, following: ctx.meta.reportedFollowing },
         { followers: followersUsers.length, following: followingUsers.length },
@@ -5997,7 +6172,7 @@
       for (const user of [...followersUsers, ...followingUsers]) {
         if (user.profile_pic_url) sessionPics.set(user.pk, user.profile_pic_url);
       }
-      return { meta: ctx.meta, followersUsers, followingUsers, quality, sessionPics, verifiedFixes };
+      return { meta: ctx.meta, followersUsers, followingUsers, quality, sessionPics, verifiedFixes: verifyInfo.fixed, verifyInfo };
     } catch (error) {
       error.resumeContext = ctx.meta ? ctx : null;
       error.cancelled = controller.cancelled;
