@@ -5149,11 +5149,44 @@
 
   /* ---------- Follow tracker: Instagram API client ---------- */
 
-  const FT_PAGE_SIZE = 50;
-  const FT_DELAY_MIN = 1200;
-  const FT_DELAY_MAX = 2200;
+  const FT_SPEED_MODES = {
+    fast: { key: "fast", label: "H\u0131zl\u0131", pageSize: 100, delayRange: [350, 650], estSecPerPage: 0.75 },
+    balanced: { key: "balanced", label: "Dengeli", pageSize: 100, delayRange: [900, 1400], estSecPerPage: 1.45 },
+    safe: { key: "safe", label: "G\u00fcvenli", pageSize: 50, delayRange: [1500, 2400], estSecPerPage: 2.25 },
+  };
+  const FT_SPEED_KEY = "instagramDownloader.ftSpeed";
+  const FT_PAGE_SIZE = 100;
+  const FT_DELAY_MIN = 350;
+  const FT_DELAY_MAX = 650;
   const FT_BACKOFF_MS = [15000, 30000, 60000];
   const FT_LARGE_ACCOUNT_THRESHOLD = 4000;
+  const FT_VERIFY_BATCH = 100;
+  const FT_VERIFY_MAX_PER_SIDE = 1500;
+
+  function ftGetSpeedMode() {
+    try {
+      const saved = localStorage.getItem(FT_SPEED_KEY);
+      if (saved && FT_SPEED_MODES[saved]) return FT_SPEED_MODES[saved];
+    } catch (ignored) {}
+    return FT_SPEED_MODES.fast;
+  }
+
+  function ftSetSpeedMode(key) {
+    if (!FT_SPEED_MODES[key]) return;
+    try {
+      localStorage.setItem(FT_SPEED_KEY, key);
+    } catch (ignored) {}
+  }
+
+  function ftRandomUuid() {
+    try {
+      if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+    } catch (ignored) {}
+    return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, ch => {
+      const r = Math.floor(Math.random() * 16);
+      return (ch === "x" ? r : (r & 0x3) | 0x8).toString(16);
+    });
+  }
 
   function ftApiHeaders() {
     const cookie = typeof document !== "undefined" && typeof document.cookie === "string" ? document.cookie : "";
@@ -5167,14 +5200,43 @@
   let ftCachedViewerId = null;
   function ftExtractViewerIdFromText(text) {
     if (!text) return null;
-    return text.match(/"(?:viewerId|USER_ID|actorID)"\s*:\s*"(\d+)"/)?.[1] || null;
+    const match = text.match(/"(?:viewerId|USER_ID|ACCOUNT_ID|actorID)"\s*:\s*"(\d+)"/)?.[1];
+    return match && match !== "0" ? match : null;
+  }
+
+  async function ftEnsureViewerId() {
+    const existing = ftViewerId();
+    if (existing) return existing;
+    try {
+      const res = await fetch("/", { credentials: "include" });
+      if (res.ok) {
+        const found = ftExtractViewerIdFromText(await res.text());
+        if (found) {
+          ftSaveViewerId(found);
+          return found;
+        }
+      }
+    } catch (ignored) {}
+    return null;
+  }
+
+  const FT_VIEWER_KEY = "instagramDownloader.igViewerId";
+  const FT_IG_THEME_KEY = "instagramDownloader.igTheme";
+  const FT_THEME_MODE_KEY = "instagramDownloader.ftThemeMode";
+
+  function ftSaveViewerId(id) {
+    if (!id) return;
+    ftCachedViewerId = String(id);
+    try {
+      localStorage.setItem(FT_VIEWER_KEY, ftCachedViewerId);
+    } catch (ignored) {}
   }
 
   function ftViewerId() {
     const cookie = typeof document !== "undefined" && typeof document.cookie === "string" ? document.cookie : "";
     const fromCookie = cookie.match(/(?:^|;\s*)ds_user_id=(\d+)/)?.[1];
     if (fromCookie) {
-      ftCachedViewerId = fromCookie;
+      ftSaveViewerId(fromCookie);
       return fromCookie;
     }
     if (ftCachedViewerId) return ftCachedViewerId;
@@ -5183,12 +5245,140 @@
       for (const script of scripts) {
         const found = ftExtractViewerIdFromText(script.textContent || "");
         if (found) {
-          ftCachedViewerId = found;
+          ftSaveViewerId(found);
           return found;
         }
       }
     } catch (ignored) {}
+    try {
+      const stored = localStorage.getItem(FT_VIEWER_KEY);
+      if (stored && /^\d+$/.test(stored)) {
+        ftCachedViewerId = stored;
+        return stored;
+      }
+    } catch (ignored) {}
     return null;
+  }
+
+  /* Detects Instagram's active Light/Dark mode on a live Instagram page (class names first, then
+     computed background luminance, then OS color-scheme). */
+  function ftDetectInstagramTheme() {
+    try {
+      const root = document.documentElement;
+      if (root?.classList?.contains("__fb-dark-mode")) return "dark";
+      if (root?.classList?.contains("__fb-light-mode")) return "light";
+      const candidates = [document.body, root].filter(Boolean);
+      for (const el of candidates) {
+        const bg = getComputedStyle(el)?.backgroundColor || "";
+        const m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/);
+        if (m && (m[4] === undefined || parseFloat(m[4]) > 0.1)) {
+          const lum = 0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3]);
+          return lum < 128 ? "dark" : "light";
+        }
+      }
+    } catch (ignored) {}
+    try {
+      if (typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: light)").matches) return "light";
+    } catch (ignored) {}
+    return "dark";
+  }
+
+  function ftSyncInstagramTheme() {
+    if (typeof location !== "undefined" && location.pathname === "/robots.txt") return null;
+    const theme = ftDetectInstagramTheme();
+    try {
+      const prev = localStorage.getItem(FT_IG_THEME_KEY);
+      if (prev !== theme) {
+        localStorage.setItem(FT_IG_THEME_KEY, theme);
+        ftChannel?.postMessage({ type: "theme", theme });
+      }
+    } catch (ignored) {}
+    return theme;
+  }
+
+  function ftWatchInstagramTheme() {
+    if (typeof location !== "undefined" && location.pathname === "/robots.txt") return () => {};
+    ftSyncInstagramTheme();
+    ftViewerId();
+    const onCheck = () => ftSyncInstagramTheme();
+    const obs = typeof MutationObserver === "function" ? new MutationObserver(onCheck) : null;
+    try {
+      if (obs && document.documentElement) obs.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });
+      if (obs && document.body) obs.observe(document.body, { attributes: true, attributeFilter: ["class", "style"] });
+    } catch (ignored) {}
+    let mq = null;
+    try {
+      mq = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
+      mq?.addEventListener?.("change", onCheck);
+    } catch (ignored) {}
+    return () => {
+      obs?.disconnect();
+      mq?.removeEventListener?.("change", onCheck);
+    };
+  }
+
+  function ftGetThemeMode() {
+    try {
+      const mode = localStorage.getItem(FT_THEME_MODE_KEY);
+      if (mode === "light" || mode === "dark" || mode === "auto") return mode;
+    } catch (ignored) {}
+    return "auto";
+  }
+
+  function ftSetThemeMode(mode) {
+    if (mode !== "auto" && mode !== "light" && mode !== "dark") return;
+    try {
+      localStorage.setItem(FT_THEME_MODE_KEY, mode);
+    } catch (ignored) {}
+    ftChannel?.postMessage({ type: "themeMode", mode });
+  }
+
+  function ftResolveEffectiveTheme(mode = ftGetThemeMode()) {
+    if (mode === "light" || mode === "dark") return mode;
+    try {
+      const ig = localStorage.getItem(FT_IG_THEME_KEY);
+      if (ig === "light" || ig === "dark") return ig;
+    } catch (ignored) {}
+    try {
+      if (typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: light)").matches) return "light";
+    } catch (ignored) {}
+    return "dark";
+  }
+
+  function ftApplyTheme(doc) {
+    const mode = ftGetThemeMode();
+    const effective = ftResolveEffectiveTheme(mode);
+    if (doc?.documentElement) {
+      doc.documentElement.dataset.ftTheme = effective;
+      doc.documentElement.style.colorScheme = effective;
+    }
+    return { mode, effective };
+  }
+
+  function ftThemeButtonLabel(mode, effective) {
+    if (mode === "light") return "Tema: A\u00e7\u0131k";
+    if (mode === "dark") return "Tema: Koyu";
+    return "Tema: Oto (" + (effective === "light" ? "A\u00e7\u0131k" : "Koyu") + ")";
+  }
+
+  function ftMakeThemeButton(doc) {
+    const btn = doc.createElement("button");
+    btn.type = "button";
+    btn.className = "ft-btn";
+    btn.dataset.ftThemeBtn = "1";
+    const refresh = () => {
+      const { mode, effective } = ftApplyTheme(doc);
+      btn.textContent = ftThemeButtonLabel(mode, effective);
+      btn.title = "Tema de\u011fi\u015ftir: Oto (Instagram ile ayn\u0131) / A\u00e7\u0131k / Koyu";
+    };
+    btn.addEventListener("click", () => {
+      const cur = ftGetThemeMode();
+      const next = cur === "auto" ? "light" : cur === "light" ? "dark" : "auto";
+      ftSetThemeMode(next);
+      refresh();
+    });
+    refresh();
+    return btn;
   }
 
   function ftNormalizeUsernameInput(raw) {
@@ -5253,6 +5443,18 @@
     const match = titleMatch(decoded);
     if (match && (!username || match[2].toLowerCase() === username.toLowerCase())) return match[1].trim();
     return "";
+  }
+
+  function ftExtractCountsFromHtml(html) {
+    if (!html) return { followers: null, following: null };
+    const fol = html.match(/"edge_followed_by"\s*:\s*\{\s*"count"\s*:\s*(\d+)/)?.[1] ||
+      html.match(/"follower_count"\s*:\s*(\d+)/)?.[1];
+    const fing = html.match(/"edge_follow"\s*:\s*\{\s*"count"\s*:\s*(\d+)/)?.[1] ||
+      html.match(/"following_count"\s*:\s*(\d+)/)?.[1];
+    return {
+      followers: fol !== undefined ? Number(fol) : null,
+      following: fing !== undefined ? Number(fing) : null,
+    };
   }
 
   function ftBuildMetaFromUserInfo(user, fallbackUsername, fallbackFullName, viewerId, friendship = null) {
@@ -5324,7 +5526,7 @@
     const clean = ftNormalizeUsernameInput(username);
     if (!clean) throw new Error("Ge\u00e7erli bir kullan\u0131c\u0131 ad\u0131 gir.");
     const hint = ftLoadProfileHint(clean);
-    let viewerId = ftViewerId() || hint?.viewerId || null;
+    let viewerId = (await ftEnsureViewerId()) || hint?.viewerId || null;
     const headers = ftApiHeaders();
     const diag = [];
     let authFailures = 0;
@@ -5373,13 +5575,18 @@
         const htmlViewer = ftExtractViewerIdFromText(html);
         if (htmlViewer) {
           viewerId = htmlViewer;
-          ftCachedViewerId = htmlViewer;
+          ftSaveViewerId(htmlViewer);
         }
         const pk = ftExtractProfileIdFromHtml(html, clean);
         const fullName = ftExtractFullNameFromHtml(html, clean);
+        const htmlCounts = ftExtractCountsFromHtml(html);
         if (pk) {
           const enriched = await ftFetchUserInfoById(pk, clean, fullName, viewerId);
-          if (enriched) return enriched;
+          if (enriched) {
+            if (enriched.reportedFollowers === null && htmlCounts.followers !== null) enriched.reportedFollowers = htmlCounts.followers;
+            if (enriched.reportedFollowing === null && htmlCounts.following !== null) enriched.reportedFollowing = htmlCounts.following;
+            return enriched;
+          }
           return {
             id: String(pk),
             username: clean,
@@ -5390,8 +5597,8 @@
             blockedByViewer: false,
             isOwn: !!viewerId && String(pk) === String(viewerId),
             canAccess: true,
-            reportedFollowers: null,
-            reportedFollowing: null,
+            reportedFollowers: htmlCounts.followers,
+            reportedFollowing: htmlCounts.following,
             pic: "",
           };
         }
@@ -5468,12 +5675,21 @@
       } catch (ignored) {}
     };
     const waitTick = ms => options.fast ? Promise.resolve() : waitIn(tab, ms);
+    const speed = options.speed && FT_SPEED_MODES[options.speed] ? FT_SPEED_MODES[options.speed] : ftGetSpeedMode();
     const controller = {
       get paused() { return paused; },
       get cancelled() { return cancelled; },
-      delayRange: options.delayRange || [FT_DELAY_MIN, FT_DELAY_MAX],
+      pageSize: options.pageSize || speed.pageSize || FT_PAGE_SIZE,
+      delayRange: options.delayRange ? [...options.delayRange] : [...speed.delayRange],
       backoffSchedule: options.backoffSchedule || FT_BACKOFF_MS,
       notify,
+      slowDown() {
+        const [minD, maxD] = controller.delayRange;
+        controller.delayRange = [
+          Math.min(2000, Math.max(1000, Math.round(minD * 2.5))),
+          Math.min(3000, Math.max(1800, Math.round(maxD * 2.5))),
+        ];
+      },
       pause() {
         paused = true;
       },
@@ -5531,8 +5747,10 @@
       nextMaxId: null,
       page: 0,
       seenCursors: new Set(),
+      rankToken: ftRandomUuid(),
       done: false,
     };
+    if (!listState.rankToken) listState.rankToken = ftRandomUuid();
 
     while (!listState.done) {
       const progressBase = { phase: kind, fetched: listState.usersMap.size, expected, page: listState.page + 1 };
@@ -5543,7 +5761,9 @@
           (typeof expected === "number" ? " / ~" + expected : "") + " (Sayfa " + (listState.page + 1) + ")...",
       });
 
-      const url = "/api/v1/friendships/" + encodeURIComponent(userId) + "/" + kind + "/?count=" + FT_PAGE_SIZE +
+      const pageCount = controller.pageSize || FT_PAGE_SIZE;
+      const url = "/api/v1/friendships/" + encodeURIComponent(userId) + "/" + kind + "/?count=" + pageCount +
+        "&rank_token=" + encodeURIComponent(listState.rankToken) +
         (kind === "followers" ? "&search_surface=follow_list_page" : "") +
         (listState.nextMaxId ? "&max_id=" + encodeURIComponent(listState.nextMaxId) : "");
 
@@ -5567,11 +5787,12 @@
           throw new Error("Instagram eri\u015fimi reddetti (HTTP " + response.status + "). Oturumunu yenileyip tekrar dene.");
         }
         if (response.status === 429 || response.status >= 500) {
+          if (response.status === 429) controller.slowDown?.();
           lastError = new Error(response.status === 429
             ? "Instagram h\u0131z s\u0131n\u0131r\u0131na tak\u0131ld\u0131 (429). Biraz bekleyip kald\u0131\u011f\u0131 yerden devam edebilirsin."
             : "Instagram sunucu hatas\u0131 (HTTP " + response.status + ").");
           if (attempt < controller.backoffSchedule.length) {
-            const reason = response.status === 429 ? "Instagram h\u0131z s\u0131n\u0131r\u0131 (429)" : "Sunucu hatas\u0131 (" + response.status + ")";
+            const reason = response.status === 429 ? "Instagram h\u0131z s\u0131n\u0131r\u0131 (429), h\u0131z d\u00fc\u015f\u00fcr\u00fcld\u00fc" : "Sunucu hatas\u0131 (" + response.status + ")";
             await controller.sleep(controller.backoffSchedule[attempt], progressBase, reason);
             continue;
           }
@@ -5624,13 +5845,64 @@
     return listState;
   }
 
+  /* For the viewer's own profile, verifies asymmetric (one-sided) entries against Instagram's
+     authoritative /api/v1/friendships/show_many/ batch endpoint so pagination cursor drift never
+     causes false "not following" or "not following back" classifications. */
+  async function ftVerifyOwnFriendships(followersMap, followingMap, controller) {
+    const onlyFollowers = [...followersMap.keys()].filter(id => !followingMap.has(id)).slice(0, FT_VERIFY_MAX_PER_SIDE);
+    const onlyFollowing = [...followingMap.keys()].filter(id => !followersMap.has(id)).slice(0, FT_VERIFY_MAX_PER_SIDE);
+    const toCheck = [...onlyFollowers, ...onlyFollowing];
+    if (!toCheck.length) return 0;
+    let fixed = 0;
+    const headers = {
+      ...ftApiHeaders(),
+      "Content-Type": "application/x-www-form-urlencoded",
+    };
+    for (let i = 0; i < toCheck.length; i += FT_VERIFY_BATCH) {
+      const progressBase = { phase: "verify", fetched: i, expected: toCheck.length, page: Math.floor(i / FT_VERIFY_BATCH) + 1 };
+      await controller.waitIfPaused(progressBase);
+      controller.notify({
+        ...progressBase,
+        message: "\u0130li\u015fkiler do\u011frulan\u0131yor: " + i + " / " + toCheck.length + "...",
+      });
+      const chunk = toCheck.slice(i, i + FT_VERIFY_BATCH);
+      const body = new URLSearchParams({ user_ids: chunk.join(",") }).toString();
+      const response = await fetch("/api/v1/friendships/show_many/", {
+        method: "POST",
+        credentials: "include",
+        headers,
+        body,
+      }).catch(() => null);
+      if (!response || !response.ok) break;
+      const data = await response.json().catch(() => null);
+      const statuses = data?.friendship_statuses;
+      if (!statuses || typeof statuses !== "object") break;
+      for (const id of chunk) {
+        const st = statuses[id];
+        if (!st || typeof st !== "object") continue;
+        if (st.following === true && !followingMap.has(id) && followersMap.has(id)) {
+          followingMap.set(id, followersMap.get(id));
+          fixed++;
+        }
+        if (st.followed_by === true && !followersMap.has(id) && followingMap.has(id)) {
+          followersMap.set(id, followingMap.get(id));
+          fixed++;
+        }
+      }
+      if (i + FT_VERIFY_BATCH < toCheck.length) {
+        await controller.sleep(250, { phase: "verify", fetched: Math.min(toCheck.length, i + FT_VERIFY_BATCH), expected: toCheck.length, page: progressBase.page });
+      }
+    }
+    return fixed;
+  }
+
   /* Runs a complete followers + following scan for username. On interruption or rate-limit failure,
      attaches resumeContext to the thrown error so the caller can continue from the last cursor. */
   async function ftScanProfile(username, controller, resumeContext = null, knownId = null) {
     const ctx = resumeContext || {
       meta: null,
-      followers: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), done: false },
-      following: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), done: false },
+      followers: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), rankToken: ftRandomUuid(), done: false },
+      following: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), rankToken: ftRandomUuid(), done: false },
     };
     try {
       if (!ctx.meta) {
@@ -5648,6 +5920,10 @@
         await controller.sleep(minDelay, { phase: "following", fetched: ctx.following.usersMap.size, expected: ctx.meta.reportedFollowing, page: ctx.following.page });
         await ftFetchFriendshipList(ctx.meta.id, "following", ctx.meta.reportedFollowing, controller, ctx.following);
       }
+      let verifiedFixes = 0;
+      if (ctx.meta.isOwn && !controller.cancelled) {
+        verifiedFixes = await ftVerifyOwnFriendships(ctx.followers.usersMap, ctx.following.usersMap, controller);
+      }
       const followersUsers = [...ctx.followers.usersMap.values()];
       const followingUsers = [...ctx.following.usersMap.values()];
       const quality = ftDetectSnapshotQuality(
@@ -5660,7 +5936,7 @@
       for (const user of [...followersUsers, ...followingUsers]) {
         if (user.profile_pic_url) sessionPics.set(user.pk, user.profile_pic_url);
       }
-      return { meta: ctx.meta, followersUsers, followingUsers, quality, sessionPics };
+      return { meta: ctx.meta, followersUsers, followingUsers, quality, sessionPics, verifiedFixes };
     } catch (error) {
       error.resumeContext = ctx.meta ? ctx : null;
       error.cancelled = controller.cancelled;
@@ -5760,122 +6036,163 @@
   /* ---------- Follow tracker: UI ---------- */
 
   const FT_CSS = [
+    ":root{",
+    "--ft-bg:#101114;--ft-surface:#161920;--ft-surface-alt:#11141a;--ft-surface-hover:#1c202a;--ft-surface-head:#13161c;",
+    "--ft-border:#262b35;--ft-border-soft:#222630;--ft-border-strong:#3c4352;--ft-input-bg:#181b21;--ft-input-border:#2d323c;",
+    "--ft-btn-bg:#1a1d24;--ft-btn-hover:#242933;--ft-text:#e5e7eb;--ft-strong:#ffffff;--ft-muted:#9ca3af;--ft-subtext:#cbd5e1;",
+    "--ft-link:#8ab4f8;--ft-primary:#2563eb;--ft-primary-hover:#1d4ed8;--ft-active-bg:#192130;--ft-active-border:#60a5fa;",
+    "--ft-chip-bg:#171a21;--ft-chip-hover:#222733;--ft-chip-border:#2c313c;--ft-chip-active-bg:rgba(59,130,246,.2);",
+    "--ft-tab-hover:#1b1f27;--ft-badge-bg:rgba(255,255,255,.12);--ft-badge-active:rgba(255,255,255,.22);",
+    "--ft-prog-track:#262b36;--ft-toast-bg:#1f2937;--ft-toast-border:#374151;--ft-toast-text:#ffffff;",
+    "--ft-modal-bg:rgba(0,0,0,.68);--ft-selected-row:rgba(37,99,235,.12);",
+    "--ft-crit-bg:rgba(255,77,109,.14);--ft-crit-border:rgba(255,77,109,.42);--ft-crit-text:#ff7b93;--ft-crit-banner:#ffd0da;",
+    "--ft-dang-bg:rgba(255,90,95,.14);--ft-dang-border:rgba(255,90,95,.38);--ft-dang-text:#ff7b80;--ft-dang-banner:#ffd5d6;",
+    "--ft-warn-bg:rgba(245,176,65,.14);--ft-warn-border:rgba(245,176,65,.38);--ft-warn-text:#fbbf24;--ft-warn-banner:#fde6b4;",
+    "--ft-info-bg:rgba(96,165,250,.14);--ft-info-border:rgba(96,165,250,.35);--ft-info-text:#93c5fd;--ft-info-banner:#dbeafe;",
+    "--ft-good-bg:rgba(52,211,153,.13);--ft-good-border:rgba(52,211,153,.35);--ft-good-text:#34d399;--ft-good-banner:#bbf7d0;",
+    "--ft-mute-bg:rgba(156,163,175,.15);--ft-mute-text:#cbd5e1;",
+    "--ft-btn-danger-text:#fca5a5;--ft-btn-danger-bg:rgba(248,113,113,.08);--ft-btn-danger-hover:rgba(248,113,113,.16);--ft-btn-danger-border:rgba(248,113,113,.32);",
+    "}",
+    ":root[data-ft-theme='light']{",
+    "--ft-bg:#fafafa;--ft-surface:#ffffff;--ft-surface-alt:#f3f4f6;--ft-surface-hover:#f5f7fa;--ft-surface-head:#f4f5f7;",
+    "--ft-border:#e2e5ea;--ft-border-soft:#e8ebef;--ft-border-strong:#cbd2dc;--ft-input-bg:#ffffff;--ft-input-border:#d1d5db;",
+    "--ft-btn-bg:#ffffff;--ft-btn-hover:#f3f4f6;--ft-text:#1f2937;--ft-strong:#111827;--ft-muted:#5b6472;--ft-subtext:#374151;",
+    "--ft-link:#0064e0;--ft-primary:#0095f6;--ft-primary-hover:#007bd1;--ft-active-bg:#eff6ff;--ft-active-border:#3b82f6;",
+    "--ft-chip-bg:#ffffff;--ft-chip-hover:#f3f4f6;--ft-chip-border:#d5dae2;--ft-chip-active-bg:rgba(0,149,246,.14);",
+    "--ft-tab-hover:#eceff4;--ft-badge-bg:rgba(17,24,39,.08);--ft-badge-active:rgba(255,255,255,.26);",
+    "--ft-prog-track:#e5e7eb;--ft-toast-bg:#111827;--ft-toast-border:#1f2937;--ft-toast-text:#ffffff;",
+    "--ft-modal-bg:rgba(15,23,42,.48);--ft-selected-row:rgba(0,149,246,.1);",
+    "--ft-crit-bg:rgba(225,29,72,.1);--ft-crit-border:rgba(225,29,72,.35);--ft-crit-text:#be123c;--ft-crit-banner:#881337;",
+    "--ft-dang-bg:rgba(220,38,38,.1);--ft-dang-border:rgba(220,38,38,.32);--ft-dang-text:#b91c1c;--ft-dang-banner:#7f1d1d;",
+    "--ft-warn-bg:rgba(217,119,6,.11);--ft-warn-border:rgba(217,119,6,.35);--ft-warn-text:#b45309;--ft-warn-banner:#78350f;",
+    "--ft-info-bg:rgba(37,99,235,.1);--ft-info-border:rgba(37,99,235,.3);--ft-info-text:#1d4ed8;--ft-info-banner:#1e3a8a;",
+    "--ft-good-bg:rgba(5,150,105,.1);--ft-good-border:rgba(5,150,105,.32);--ft-good-text:#047857;--ft-good-banner:#065f46;",
+    "--ft-mute-bg:rgba(100,116,139,.12);--ft-mute-text:#475569;",
+    "--ft-btn-danger-text:#b91c1c;--ft-btn-danger-bg:rgba(220,38,38,.07);--ft-btn-danger-hover:rgba(220,38,38,.14);--ft-btn-danger-border:rgba(220,38,38,.28);",
+    "}",
     "*{box-sizing:border-box}",
-    "body{margin:0;background:#101114;color:#e5e7eb;font:14px/1.45 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}",
-    "a{color:#8ab4f8;text-decoration:none}",
+    "body{margin:0;background:var(--ft-bg);color:var(--ft-text);font:14px/1.45 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}",
+    "a{color:var(--ft-link);text-decoration:none}",
     "a:hover{text-decoration:underline}",
     "main{max-width:1240px;margin:0 auto;padding:24px 24px 80px}",
     ".ft-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px;margin-bottom:20px}",
     ".ft-title-group{display:flex;flex-direction:column;gap:4px;min-width:0}",
-    ".ft-crumb{font-size:13px;color:#9ca3af;display:inline-flex;align-items:center;gap:6px;cursor:pointer;width:max-content}",
-    ".ft-crumb:hover{color:#fff}",
-    "h1{margin:0;font-size:22px;font-weight:700;color:#fff;display:flex;align-items:center;flex-wrap:wrap;gap:10px}",
-    "h1 .ft-sub{font-size:14px;font-weight:400;color:#9ca3af}",
+    ".ft-crumb{font-size:13px;color:var(--ft-muted);display:inline-flex;align-items:center;gap:6px;cursor:pointer;width:max-content}",
+    ".ft-crumb:hover{color:var(--ft-strong)}",
+    "h1{margin:0;font-size:22px;font-weight:700;color:var(--ft-strong);display:flex;align-items:center;flex-wrap:wrap;gap:10px}",
+    "h1 .ft-sub{font-size:14px;font-weight:400;color:var(--ft-muted)}",
     ".ft-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}",
-    ".ft-btn{appearance:none;border:1px solid #2b2f38;background:#1a1d24;color:#e5e7eb;border-radius:10px;padding:8px 14px;font:600 13px/1 inherit;cursor:pointer;display:inline-flex;align-items:center;gap:6px;transition:background .15s,border-color .15s,opacity .15s}",
-    ".ft-btn:hover:not(:disabled){background:#242933;border-color:#3d4452}",
+    ".ft-btn{appearance:none;border:1px solid var(--ft-border);background:var(--ft-btn-bg);color:var(--ft-text);border-radius:10px;padding:8px 14px;font:600 13px/1 inherit;cursor:pointer;display:inline-flex;align-items:center;gap:6px;transition:background .15s,border-color .15s,opacity .15s}",
+    ".ft-btn:hover:not(:disabled){background:var(--ft-btn-hover);border-color:var(--ft-border-strong)}",
     ".ft-btn:disabled{opacity:.45;cursor:not-allowed}",
-    ".ft-btn.primary{background:#2563eb;border-color:#2563eb;color:#fff}",
-    ".ft-btn.primary:hover:not(:disabled){background:#1d4ed8;border-color:#1d4ed8}",
-    ".ft-btn.danger{color:#fca5a5;border-color:rgba(248,113,113,.32);background:rgba(248,113,113,.08)}",
-    ".ft-btn.danger:hover:not(:disabled){background:rgba(248,113,113,.16)}",
+    ".ft-btn.primary{background:var(--ft-primary);border-color:var(--ft-primary);color:#fff}",
+    ".ft-btn.primary:hover:not(:disabled){background:var(--ft-primary-hover);border-color:var(--ft-primary-hover)}",
+    ".ft-btn.danger{color:var(--ft-btn-danger-text);border-color:var(--ft-btn-danger-border);background:var(--ft-btn-danger-bg)}",
+    ".ft-btn.danger:hover:not(:disabled){background:var(--ft-btn-danger-hover)}",
     ".ft-btn.sm{padding:5px 10px;font-size:12px;border-radius:8px}",
-    ".ft-input,.ft-select{background:#181b21;border:1px solid #2d323c;color:#f3f4f6;border-radius:10px;padding:8px 12px;font:13px inherit;outline:none}",
-    ".ft-input:focus,.ft-select:focus{border-color:#60a5fa}",
-    ".ft-banner{border-radius:12px;padding:12px 16px;margin-bottom:12px;border:1px solid #2a2f3a;background:#171a21;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}",
-    ".ft-banner.critical{background:rgba(255,77,109,.12);border-color:rgba(255,77,109,.4);color:#ffd0da}",
-    ".ft-banner.danger{background:rgba(255,90,95,.12);border-color:rgba(255,90,95,.36);color:#ffd5d6}",
-    ".ft-banner.warn{background:rgba(245,176,65,.12);border-color:rgba(245,176,65,.36);color:#fde6b4}",
-    ".ft-banner.good{background:rgba(52,211,153,.1);border-color:rgba(52,211,153,.32);color:#bbf7d0}",
-    ".ft-banner.info{background:rgba(96,165,250,.11);border-color:rgba(96,165,250,.32);color:#dbeafe}",
+    ".ft-input,.ft-select{background:var(--ft-input-bg);border:1px solid var(--ft-input-border);color:var(--ft-strong);border-radius:10px;padding:8px 12px;font:13px inherit;outline:none}",
+    ".ft-input:focus,.ft-select:focus{border-color:var(--ft-active-border)}",
+    ".ft-banner{border-radius:12px;padding:12px 16px;margin-bottom:12px;border:1px solid var(--ft-border);background:var(--ft-surface);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}",
+    ".ft-banner.critical{background:var(--ft-crit-bg);border-color:var(--ft-crit-border);color:var(--ft-crit-banner)}",
+    ".ft-banner.danger{background:var(--ft-dang-bg);border-color:var(--ft-dang-border);color:var(--ft-dang-banner)}",
+    ".ft-banner.warn{background:var(--ft-warn-bg);border-color:var(--ft-warn-border);color:var(--ft-warn-banner)}",
+    ".ft-banner.good{background:var(--ft-good-bg);border-color:var(--ft-good-border);color:var(--ft-good-banner)}",
+    ".ft-banner.info{background:var(--ft-info-bg);border-color:var(--ft-info-border);color:var(--ft-info-banner)}",
     ".ft-banner-body{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}",
     ".ft-banner-title{font-weight:700;font-size:14px}",
-    ".ft-banner-desc{font-size:12.5px;opacity:.9}",
+    ".ft-banner-desc{font-size:12.5px;opacity:.92}",
     ".ft-banner-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}",
-    ".ft-progress-bar{width:100%;height:7px;background:#262b36;border-radius:999px;overflow:hidden;margin-top:6px}",
+    ".ft-progress-bar{width:100%;height:7px;background:var(--ft-prog-track);border-radius:999px;overflow:hidden;margin-top:6px}",
     ".ft-progress-fill{height:100%;background:linear-gradient(90deg,#3b82f6,#60a5fa);border-radius:999px;transition:width .25s ease}",
-    ".ft-compare{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 14px;background:#161920;border:1px solid #262b35;border-radius:12px;margin-bottom:14px}",
-    ".ft-compare label{font-size:12px;color:#9ca3af;font-weight:600}",
+    ".ft-compare{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 14px;background:var(--ft-surface);border:1px solid var(--ft-border);border-radius:12px;margin-bottom:14px}",
+    ".ft-compare label{font-size:12px;color:var(--ft-muted);font-weight:600}",
     ".ft-compare select{max-width:340px}",
-    ".ft-compare .ft-arrow{color:#6b7280;font-weight:700;padding:0 2px}",
+    ".ft-compare .ft-arrow{color:var(--ft-muted);font-weight:700;padding:0 2px}",
     ".ft-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:18px}",
-    ".ft-kpi{background:#161920;border:1px solid #262b35;border-radius:12px;padding:14px 16px;cursor:pointer;transition:border-color .15s,background .15s}",
-    ".ft-kpi:hover{background:#1c2029;border-color:#3c4352}",
-    ".ft-kpi.active{border-color:#60a5fa;background:#192130}",
-    ".ft-kpi-label{font-size:12px;color:#9ca3af;font-weight:600;margin-bottom:6px}",
-    ".ft-kpi-val{font-size:24px;font-weight:700;color:#fff;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}",
-    ".ft-kpi-sub{font-size:12px;color:#9ca3af;margin-top:4px}",
+    ".ft-kpi{background:var(--ft-surface);border:1px solid var(--ft-border);border-radius:12px;padding:14px 16px;cursor:pointer;transition:border-color .15s,background .15s}",
+    ".ft-kpi:hover{background:var(--ft-surface-hover);border-color:var(--ft-border-strong)}",
+    ".ft-kpi.active{border-color:var(--ft-active-border);background:var(--ft-active-bg)}",
+    ".ft-kpi-label{font-size:12px;color:var(--ft-muted);font-weight:600;margin-bottom:6px}",
+    ".ft-kpi-val{font-size:24px;font-weight:700;color:var(--ft-strong);display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}",
+    ".ft-kpi-sub{font-size:12px;color:var(--ft-muted);margin-top:4px}",
     ".ft-delta{font-size:12px;font-weight:700;padding:2px 7px;border-radius:999px}",
-    ".ft-delta.pos{background:rgba(52,211,153,.15);color:#34d399}",
-    ".ft-delta.neg{background:rgba(255,90,95,.16);color:#ff6b70}",
-    ".ft-delta.zero{background:rgba(156,163,175,.14);color:#9ca3af}",
-    ".ft-tabs{display:flex;flex-wrap:wrap;gap:6px;border-bottom:1px solid #252932;padding-bottom:10px;margin-bottom:14px}",
-    ".ft-tab{appearance:none;border:1px solid transparent;background:transparent;color:#9ca3af;border-radius:999px;padding:7px 13px;font:600 13px/1 inherit;cursor:pointer;display:inline-flex;align-items:center;gap:6px}",
-    ".ft-tab:hover{color:#fff;background:#1b1f27}",
-    ".ft-tab.active{background:#2563eb;color:#fff}",
-    ".ft-tab .ft-badge-num{font-size:11px;padding:1px 6px;border-radius:999px;background:rgba(255,255,255,.12)}",
-    ".ft-tab.active .ft-badge-num{background:rgba(255,255,255,.22)}",
+    ".ft-delta.pos{background:var(--ft-good-bg);color:var(--ft-good-text)}",
+    ".ft-delta.neg{background:var(--ft-dang-bg);color:var(--ft-dang-text)}",
+    ".ft-delta.zero{background:var(--ft-mute-bg);color:var(--ft-muted)}",
+    ".ft-tabs{display:flex;flex-wrap:wrap;gap:6px;border-bottom:1px solid var(--ft-border);padding-bottom:10px;margin-bottom:14px}",
+    ".ft-tab{appearance:none;border:1px solid transparent;background:transparent;color:var(--ft-muted);border-radius:999px;padding:7px 13px;font:600 13px/1 inherit;cursor:pointer;display:inline-flex;align-items:center;gap:6px}",
+    ".ft-tab:hover{color:var(--ft-strong);background:var(--ft-tab-hover)}",
+    ".ft-tab.active{background:var(--ft-primary);color:#fff}",
+    ".ft-tab .ft-badge-num{font-size:11px;padding:1px 6px;border-radius:999px;background:var(--ft-badge-bg)}",
+    ".ft-tab.active .ft-badge-num{background:var(--ft-badge-active)}",
     ".ft-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:12px}",
     ".ft-toolbar .ft-search{flex:1;min-width:220px}",
-    ".ft-chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}",
-    ".ft-chip{appearance:none;border:1px solid #2c313c;background:#171a21;color:#cbd5e1;border-radius:999px;padding:5px 11px;font:600 12px/1.2 inherit;cursor:pointer;display:inline-flex;align-items:center;gap:5px}",
-    ".ft-chip:hover{background:#222733;color:#fff}",
-    ".ft-chip.active{border-color:#60a5fa;background:rgba(59,130,246,.2);color:#fff}",
-    ".ft-chip.critical{border-color:rgba(255,77,109,.45);color:#fda4af}",
-    ".ft-chip.critical.active{background:rgba(255,77,109,.25);color:#fff}",
-    ".ft-chip.danger{border-color:rgba(255,90,95,.42);color:#fca5a5}",
-    ".ft-chip.danger.active{background:rgba(255,90,95,.24);color:#fff}",
-    ".ft-chip.warn{border-color:rgba(245,176,65,.4);color:#fcd34d}",
-    ".ft-chip.warn.active{background:rgba(245,176,65,.22);color:#fff}",
-    ".ft-chip.good{border-color:rgba(52,211,153,.38);color:#6ee7b7}",
-    ".ft-chip.good.active{background:rgba(52,211,153,.2);color:#fff}",
-    ".ft-group-title{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#9ca3af;margin:18px 0 8px;display:flex;align-items:center;gap:8px}",
+    ".ft-chips{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:14px}",
+    ".ft-chip-sep{width:1px;height:20px;background:var(--ft-border);margin:0 4px}",
+    ".ft-chip{appearance:none;border:1px solid var(--ft-chip-border);background:var(--ft-chip-bg);color:var(--ft-subtext);border-radius:999px;padding:5px 11px;font:600 12px/1.2 inherit;cursor:pointer;display:inline-flex;align-items:center;gap:5px}",
+    ".ft-chip:hover{background:var(--ft-chip-hover);color:var(--ft-strong)}",
+    ".ft-chip.active{border-color:var(--ft-active-border);background:var(--ft-chip-active-bg);color:var(--ft-strong)}",
+    ".ft-chip.critical{border-color:var(--ft-crit-border);color:var(--ft-crit-text)}",
+    ".ft-chip.critical.active{background:var(--ft-crit-bg);color:var(--ft-strong)}",
+    ".ft-chip.danger{border-color:var(--ft-dang-border);color:var(--ft-dang-text)}",
+    ".ft-chip.danger.active{background:var(--ft-dang-bg);color:var(--ft-strong)}",
+    ".ft-chip.warn{border-color:var(--ft-warn-border);color:var(--ft-warn-text)}",
+    ".ft-chip.warn.active{background:var(--ft-warn-bg);color:var(--ft-strong)}",
+    ".ft-chip.good{border-color:var(--ft-good-border);color:var(--ft-good-text)}",
+    ".ft-chip.good.active{background:var(--ft-good-bg);color:var(--ft-strong)}",
+    ".ft-chip.hide-toggle.active{border-color:var(--ft-warn-border);background:var(--ft-warn-bg);color:var(--ft-warn-text)}",
+    ".ft-group-title{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--ft-muted);margin:18px 0 8px;display:flex;align-items:center;gap:8px}",
     ".ft-list{display:flex;flex-direction:column;gap:6px}",
-    ".ft-row{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:11px;background:#161920;border:1px solid #222630;transition:background .12s,border-color .12s}",
-    ".ft-row:hover{background:#1c202a;border-color:#323846}",
+    ".ft-row{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:11px;background:var(--ft-surface);border:1px solid var(--ft-border-soft);transition:background .12s,border-color .12s}",
+    ".ft-row:hover{background:var(--ft-surface-hover);border-color:var(--ft-border-strong)}",
     ".ft-avatar{width:40px;height:40px;border-radius:50%;flex:none;display:grid;place-items:center;font-weight:700;font-size:14px;color:#fff;overflow:hidden;position:relative;user-select:none}",
     ".ft-avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}",
     ".ft-user-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}",
     ".ft-user-top{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}",
-    ".ft-uname{font-weight:700;color:#fff;font-size:14px}",
-    ".ft-fname{color:#9ca3af;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:280px}",
-    ".ft-user-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px;color:#9ca3af}",
+    ".ft-uname{font-weight:700;color:var(--ft-strong);font-size:14px}",
+    ".ft-fname{color:var(--ft-muted);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:280px}",
+    ".ft-user-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px;color:var(--ft-muted)}",
     ".ft-tag{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:600;white-space:nowrap}",
-    ".ft-tag.critical{background:rgba(255,77,109,.18);color:#ff7b93}",
-    ".ft-tag.danger{background:rgba(255,90,95,.18);color:#ff7b80}",
-    ".ft-tag.warn{background:rgba(245,176,65,.18);color:#fbbf24}",
-    ".ft-tag.info{background:rgba(96,165,250,.18);color:#93c5fd}",
-    ".ft-tag.good{background:rgba(52,211,153,.16);color:#34d399}",
-    ".ft-tag.muted{background:rgba(156,163,175,.15);color:#cbd5e1}",
+    ".ft-tag.critical{background:var(--ft-crit-bg);color:var(--ft-crit-text)}",
+    ".ft-tag.danger{background:var(--ft-dang-bg);color:var(--ft-dang-text)}",
+    ".ft-tag.warn{background:var(--ft-warn-bg);color:var(--ft-warn-text)}",
+    ".ft-tag.info{background:var(--ft-info-bg);color:var(--ft-info-text)}",
+    ".ft-tag.good{background:var(--ft-good-bg);color:var(--ft-good-text)}",
+    ".ft-tag.muted{background:var(--ft-mute-bg);color:var(--ft-mute-text)}",
     ".ft-row-actions{display:flex;align-items:center;gap:6px;flex:none;flex-wrap:wrap;justify-content:flex-end}",
     ".ft-check-res{font-size:12px;padding:3px 9px;border-radius:8px;max-width:300px}",
-    ".ft-check-res.active{background:rgba(52,211,153,.14);color:#6ee7b7}",
-    ".ft-check-res.missing{background:rgba(255,77,109,.15);color:#fda4af}",
-    ".ft-check-res.error{background:rgba(245,176,65,.14);color:#fcd34d}",
+    ".ft-check-res.active{background:var(--ft-good-bg);color:var(--ft-good-text)}",
+    ".ft-check-res.missing{background:var(--ft-crit-bg);color:var(--ft-crit-text)}",
+    ".ft-check-res.error{background:var(--ft-warn-bg);color:var(--ft-warn-text)}",
     ".ft-more{margin:16px auto 0;display:block}",
-    ".ft-empty{padding:44px 18px;text-align:center;color:#9ca3af;background:#161920;border:1px dashed #2b303c;border-radius:14px}",
-    ".ft-empty h3{margin:0 0 8px;color:#fff;font-size:17px}",
+    ".ft-empty{padding:44px 18px;text-align:center;color:var(--ft-muted);background:var(--ft-surface);border:1px dashed var(--ft-border);border-radius:14px}",
+    ".ft-empty h3{margin:0 0 8px;color:var(--ft-strong);font-size:17px}",
     ".ft-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px}",
-    ".ft-card{background:#161920;border:1px solid #262b35;border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:12px}",
+    ".ft-card{background:var(--ft-surface);border:1px solid var(--ft-border);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:12px}",
     ".ft-card-head{display:flex;align-items:center;gap:12px}",
+    ".ft-card-name{font-weight:700;font-size:15px;color:var(--ft-strong);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+    ".ft-card-meta{font-size:12px;color:var(--ft-muted);margin-top:2px}",
     ".ft-card-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}",
-    ".ft-stat-mini{background:#11141a;border-radius:9px;padding:8px 10px}",
-    ".ft-stat-mini .k{font-size:11px;color:#9ca3af}",
-    ".ft-stat-mini .v{font-size:15px;font-weight:700;color:#fff;margin-top:2px}",
-    ".ft-table-wrap{overflow-x:auto;border:1px solid #262b35;border-radius:12px;background:#161920}",
+    ".ft-stat-mini{background:var(--ft-surface-alt);border-radius:9px;padding:8px 10px}",
+    ".ft-stat-mini .k{font-size:11px;color:var(--ft-muted)}",
+    ".ft-stat-mini .v{font-size:15px;font-weight:700;color:var(--ft-strong);margin-top:2px}",
+    ".ft-table-wrap{overflow-x:auto;border:1px solid var(--ft-border);border-radius:12px;background:var(--ft-surface)}",
     "table.ft-table{width:100%;border-collapse:collapse;font-size:13px}",
-    ".ft-table th,.ft-table td{padding:10px 12px;border-bottom:1px solid #232732;text-align:left;vertical-align:middle}",
-    ".ft-table th{color:#9ca3af;font-size:12px;font-weight:600;background:#13161c;white-space:nowrap}",
+    ".ft-table th,.ft-table td{padding:10px 12px;border-bottom:1px solid var(--ft-border-soft);text-align:left;vertical-align:middle}",
+    ".ft-table th{color:var(--ft-muted);font-size:12px;font-weight:600;background:var(--ft-surface-head);white-space:nowrap}",
     ".ft-table tr:last-child td{border-bottom:none}",
-    ".ft-table tr.selected{background:rgba(37,99,235,.12)}",
-    ".ft-modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.68);z-index:9999;display:grid;place-items:center;padding:18px}",
-    ".ft-modal{width:min(640px,100%);max-height:85vh;background:#161920;border:1px solid #2c3240;border-radius:16px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.6)}",
-    ".ft-modal-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 18px;border-bottom:1px solid #262b35}",
+    ".ft-table tr.selected{background:var(--ft-selected-row)}",
+    ".ft-modal-bg{position:fixed;inset:0;background:var(--ft-modal-bg);z-index:9999;display:grid;place-items:center;padding:18px}",
+    ".ft-modal{width:min(640px,100%);max-height:85vh;background:var(--ft-surface);border:1px solid var(--ft-border);border-radius:16px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.35)}",
+    ".ft-modal-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 18px;border-bottom:1px solid var(--ft-border)}",
     ".ft-modal-body{padding:16px 18px;overflow:auto;display:flex;flex-direction:column;gap:12px}",
-    ".ft-tl-item{display:flex;gap:12px;padding:10px 12px;border-radius:10px;background:#11141a;border:1px solid #232732}",
-    ".ft-tl-date{font-size:12px;color:#9ca3af;white-space:nowrap;min-width:128px}",
+    ".ft-modal-title{font-weight:700;font-size:16px;color:var(--ft-strong);display:flex;align-items:center;gap:8px;flex-wrap:wrap}",
+    ".ft-modal-sub{font-size:12.5px;color:var(--ft-muted);margin-top:2px}",
+    ".ft-tl-item{display:flex;gap:12px;padding:10px 12px;border-radius:10px;background:var(--ft-surface-alt);border:1px solid var(--ft-border-soft)}",
+    ".ft-tl-date{font-size:12px;color:var(--ft-muted);white-space:nowrap;min-width:128px}",
     ".ft-tl-body{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}",
-    ".ft-toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:#1f2937;color:#fff;border:1px solid #374151;padding:10px 16px;border-radius:999px;font-size:13px;z-index:10000;box-shadow:0 10px 30px rgba(0,0,0,.45)}",
+    ".ft-tl-desc{font-size:12.5px;color:var(--ft-subtext)}",
+    ".ft-toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:var(--ft-toast-bg);color:var(--ft-toast-text);border:1px solid var(--ft-toast-border);padding:10px 16px;border-radius:999px;font-size:13px;z-index:10000;box-shadow:0 10px 30px rgba(0,0,0,.35)}",
   ].join("");
 
   const FT_PAGE_LIMIT = 150;
@@ -5975,15 +6292,45 @@
     doc.title = title;
     doc.body.removeAttribute("style");
     doc.body.textContent = "";
-    if (!doc.head.querySelector("style[data-ft]")) {
+    const existing = doc.head.querySelector("style[data-ft]");
+    if (existing) {
+      existing.textContent = FT_CSS;
+    } else {
       const style = doc.createElement("style");
       style.dataset.ft = "1";
       style.textContent = FT_CSS;
       doc.head.append(style);
     }
+    ftApplyTheme(doc);
     const main = doc.createElement("main");
     doc.body.append(main);
     return { doc, main };
+  }
+
+  function ftBindThemeLiveSync(tab) {
+    const sync = () => {
+      const { mode, effective } = ftApplyTheme(tab.document);
+      const btn = tab.document.querySelector("[data-ft-theme-btn]");
+      if (btn) btn.textContent = ftThemeButtonLabel(mode, effective);
+    };
+    const onStorage = event => {
+      if (event.key === FT_IG_THEME_KEY || event.key === FT_THEME_MODE_KEY) sync();
+    };
+    const onMsg = ({ data }) => {
+      if (data?.type === "theme" || data?.type === "themeMode") sync();
+    };
+    let mq = null;
+    try {
+      mq = typeof tab.matchMedia === "function" ? tab.matchMedia("(prefers-color-scheme: dark)") : null;
+      mq?.addEventListener?.("change", sync);
+    } catch (ignored) {}
+    tab.addEventListener("storage", onStorage);
+    ftChannel?.addEventListener("message", onMsg);
+    return () => {
+      tab.removeEventListener("storage", onStorage);
+      ftChannel?.removeEventListener("message", onMsg);
+      mq?.removeEventListener?.("change", sync);
+    };
   }
 
   function ftOpenUserModal(doc, { userId, user, snapshots, sessionPic, isOwnProfile }) {
@@ -6008,7 +6355,7 @@
     const nameBox = doc.createElement("div");
     nameBox.style.cssText = "min-width:0";
     const titleLine = doc.createElement("div");
-    titleLine.style.cssText = "font-weight:700;font-size:16px;color:#fff;display:flex;align-items:center;gap:8px;flex-wrap:wrap";
+    titleLine.className = "ft-modal-title";
     const profileLink = doc.createElement("a");
     profileLink.href = "https://www.instagram.com/" + encodeURIComponent(uname) + "/";
     profileLink.target = "_blank";
@@ -6020,7 +6367,7 @@
     stateTag.textContent = FT_STATE_LABEL[timeline.currentState] || timeline.currentState;
     titleLine.append(profileLink, stateTag);
     const subLine = doc.createElement("div");
-    subLine.style.cssText = "font-size:12.5px;color:#9ca3af;margin-top:2px";
+    subLine.className = "ft-modal-sub";
     subLine.textContent = (fname ? fname + " \u00b7 " : "") + "ID: " + userId;
     nameBox.append(titleLine, subLine);
     titleWrap.append(nameBox);
@@ -6058,7 +6405,7 @@
     probeBtn.className = "ft-btn sm";
     probeBtn.textContent = "Hesap durumunu kontrol et";
     const probeOut = doc.createElement("span");
-    probeOut.style.cssText = "font-size:12.5px;color:#9ca3af";
+    probeOut.className = "ft-modal-sub";
     probeBtn.addEventListener("click", async () => {
       probeBtn.disabled = true;
       probeBtn.textContent = "Kontrol ediliyor...";
@@ -6093,7 +6440,7 @@
         evBody.className = "ft-tl-body";
         const tag = doc.createElement("span");
         const desc = doc.createElement("div");
-        desc.style.cssText = "font-size:12.5px;color:#cbd5e1";
+        desc.className = "ft-tl-desc";
         if (event.type === "username") {
           tag.className = "ft-tag info";
           tag.textContent = "Kullan\u0131c\u0131 ad\u0131 de\u011fi\u015fti";
@@ -6149,11 +6496,14 @@
   async function ftRenderDashboard(tab) {
     const { doc, main } = ftPrepareDocument(tab, "Takip ve Takip\u00e7i Takibi");
     let disposed = false;
-    const onDashMsg = () => {
+    const stopTheme = ftBindThemeLiveSync(tab);
+    const onDashMsg = ({ data }) => {
+      if (data?.type === "theme" || data?.type === "themeMode") return;
       if (!disposed) showFollowTracker(tab, null);
     };
     const dispose = () => {
       disposed = true;
+      stopTheme();
       ftChannel?.removeEventListener("message", onDashMsg);
       tab.removeEventListener("beforeunload", dispose);
     };
@@ -6217,7 +6567,7 @@
     importBtn.textContent = "Yedek Y\u00fckle";
     importBtn.addEventListener("click", () => ftOpenBackupImport(doc, () => ftRenderDashboard(tab)));
 
-    actions.append(form, exportBtn, importBtn);
+    actions.append(form, exportBtn, importBtn, ftMakeThemeButton(doc));
     top.append(titleGroup, actions);
     main.append(top);
 
@@ -6244,10 +6594,10 @@
       const info = doc.createElement("div");
       info.style.cssText = "min-width:0;flex:1";
       const nameRow = doc.createElement("div");
-      nameRow.style.cssText = "font-weight:700;font-size:15px;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
+      nameRow.className = "ft-card-name";
       nameRow.textContent = "@" + profile.username + (profile.fullName ? " (" + profile.fullName + ")" : "");
       const metaRow = doc.createElement("div");
-      metaRow.style.cssText = "font-size:12px;color:#9ca3af;margin-top:2px";
+      metaRow.className = "ft-card-meta";
       const count = profile.snapshotIds?.length || 0;
       metaRow.textContent = count + " kay\u0131t \u00b7 Son: " + ftFormatDateTime(profile.lastSummary?.at || profile.updatedAt);
       info.append(nameRow, metaRow);
@@ -6347,6 +6697,9 @@
       activeTab: "changes",
       changeFilter: "all",
       listFilter: "all",
+      hideVerified: false,
+      hidePrivate: false,
+      speed: ftGetSpeedMode().key,
       sortBy: "newFirst",
       search: "",
       shownLimit: FT_PAGE_LIMIT,
@@ -6404,8 +6757,9 @@
     await resolveTarget();
     const { doc, main } = ftPrepareDocument(tab, "@" + state.username + " \u00b7 Takip Takibi");
 
+    const stopTheme = ftBindThemeLiveSync(tab);
     const onChannelMsg = async ({ data }) => {
-      if (state.disposed || state.scanning) return;
+      if (state.disposed || state.scanning || data?.type === "theme" || data?.type === "themeMode") return;
       if (data?.type === "deleted" && state.profile && data.profileId === state.profile.id) {
         ftNavigateInTab(tab, null);
         return;
@@ -6417,6 +6771,7 @@
     };
     const dispose = () => {
       state.disposed = true;
+      stopTheme();
       state.controller?.cancel();
       ftChannel?.removeEventListener("message", onChannelMsg);
       tab.removeEventListener("beforeunload", dispose);
@@ -6451,29 +6806,31 @@
             throw new Error("Bu hesap gizli ve takip etmiyorsun; takip\u00e7i/takip listesi al\u0131namaz.");
           }
           const totalExpected = (meta.reportedFollowers || 0) + (meta.reportedFollowing || 0);
+          const speedCfg = FT_SPEED_MODES[state.speed] || ftGetSpeedMode();
           if (totalExpected >= FT_LARGE_ACCOUNT_THRESHOLD) {
             state.scanning = false;
             state.scanProgress = null;
+            const estPages = Math.ceil(totalExpected / speedCfg.pageSize);
             state.pendingLargeConfirm = {
               meta,
               totalExpected,
-              estPages: Math.ceil(totalExpected / FT_PAGE_SIZE),
-              estMinutes: Math.max(1, Math.round((Math.ceil(totalExpected / FT_PAGE_SIZE) * 1.7) / 60)),
+              estPages,
+              estMinutes: Math.max(1, Math.round((estPages * speedCfg.estSecPerPage) / 60)),
             };
             render();
             return;
           }
           resumeCtx = {
             meta,
-            followers: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), done: false },
-            following: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), done: false },
+            followers: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), rankToken: ftRandomUuid(), done: false },
+            following: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), rankToken: ftRandomUuid(), done: false },
           };
         }
 
         const controller = ftCreateScanController(tab, info => {
           state.scanProgress = info;
           updateProgressBarOnly();
-        });
+        }, { speed: state.speed });
         state.controller = controller;
         render();
 
@@ -6500,7 +6857,8 @@
         state.listFilter = "all";
         state.shownLimit = FT_PAGE_LIMIT;
         doc.title = "@" + state.username + " \u00b7 Takip Takibi";
-        ftShowToast(doc, "Tarama tamamland\u0131 ve kaydedildi (" + result.followersUsers.length + " takip\u00e7i, " + result.followingUsers.length + " takip).");
+        const fixNote = result.verifiedFixes ? ", " + result.verifiedFixes + " eksik ili\u015fki do\u011fruland\u0131" : "";
+        ftShowToast(doc, "Tarama tamamland\u0131 ve kaydedildi (" + result.followersUsers.length + " takip\u00e7i, " + result.followingUsers.length + " takip" + fixNote + ").");
       } catch (error) {
         if (error.resumeContext) state.resumeContext = error.resumeContext;
         state.lastError = error.message || "Tarama tamamlanamad\u0131.";
@@ -6655,13 +7013,21 @@
       return row;
     };
 
+    const passesHideFilters = id => {
+      if (!state.hideVerified && !state.hidePrivate) return true;
+      const u = userDisplay(id);
+      if (state.hideVerified && u.v) return false;
+      if (state.hidePrivate && u.p) return false;
+      return true;
+    };
+
     const collectCurrentCsv = (sel) => {
       const { diff, upToTarget } = sel;
       if (!diff) return null;
       if (state.activeTab === "changes") {
         const items = getFilteredTransitions(diff);
         if (state.changeFilter === "usernames") {
-          const rows = diff.usernameChanges.filter(c => matchesSearch(c.id, c.from + " " + c.to)).map(c => [
+          const rows = diff.usernameChanges.filter(c => passesHideFilters(c.id) && matchesSearch(c.id, c.from + " " + c.to)).map(c => [
             c.id, "@" + c.from, "@" + c.to, userDisplay(c.id).n,
           ]);
           return { name: "kullanici-adi-degisiklikleri", headers: ["ID", "Eski Kullan\u0131c\u0131 Ad\u0131", "Yeni Kullan\u0131c\u0131 Ad\u0131", "Ad"], rows };
@@ -6702,7 +7068,7 @@
       else if (f === "followingGained") pool = diff.followingGained;
       else if (f === "becameMutual") pool = [...diff.byKey["O->M"], ...diff.byKey["I->M"], ...diff.byKey["N->M"]];
       else if (f === "reappeared") pool = diff.reappeared;
-      return pool.filter(tr => matchesSearch(tr.id, tr.meta.label + " " + tr.key));
+      return pool.filter(tr => passesHideFilters(tr.id) && matchesSearch(tr.id, tr.meta.label + " " + tr.key));
     };
 
     const getFilteredStateList = (diff, upToTarget) => {
@@ -6739,7 +7105,7 @@
       else if (lf === "private") items = items.filter(x => x.user.p);
       else if (lf === "verified") items = items.filter(x => x.user.v);
 
-      items = items.filter(x => matchesSearch(x.id));
+      items = items.filter(x => passesHideFilters(x.id) && matchesSearch(x.id));
 
       if (state.sortBy === "alpha") {
         items.sort((a, b) => a.user.u.localeCompare(b.user.u));
@@ -6791,6 +7157,23 @@
 
       const actions = doc.createElement("div");
       actions.className = "ft-actions";
+      const speedSel = doc.createElement("select");
+      speedSel.className = "ft-select";
+      speedSel.disabled = state.scanning;
+      speedSel.title = "Tarama h\u0131z\u0131 (429 g\u00f6r\u00fcl\u00fcrse otomatik yava\u015flar)";
+      for (const cfg of Object.values(FT_SPEED_MODES)) {
+        const opt = doc.createElement("option");
+        opt.value = cfg.key;
+        opt.textContent = "H\u0131z: " + cfg.label;
+        speedSel.append(opt);
+      }
+      speedSel.value = state.speed;
+      speedSel.addEventListener("change", () => {
+        state.speed = speedSel.value;
+        ftSetSpeedMode(state.speed);
+      });
+      actions.append(speedSel);
+
       const scanBtn = doc.createElement("button");
       scanBtn.type = "button";
       scanBtn.className = "ft-btn primary";
@@ -6846,6 +7229,7 @@
         actions.append(csvBtn);
       }
 
+      actions.append(ftMakeThemeButton(doc));
       top.append(titleGroup, actions);
       main.append(top);
 
@@ -6897,8 +7281,8 @@
         yes.addEventListener("click", () => {
           state.resumeContext = {
             meta: info.meta,
-            followers: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), done: false },
-            following: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), done: false },
+            followers: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), rankToken: ftRandomUuid(), done: false },
+            following: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), rankToken: ftRandomUuid(), done: false },
           };
           runScan(true, true);
         });
@@ -7384,6 +7768,40 @@
       }
     };
 
+    const appendHideChips = (chips, sampleIds) => {
+      const sep = doc.createElement("span");
+      sep.className = "ft-chip-sep";
+      chips.append(sep);
+      let vCount = 0;
+      let pCount = 0;
+      for (const id of sampleIds) {
+        const u = userDisplay(id);
+        if (u.v) vCount++;
+        if (u.p) pCount++;
+      }
+      const hideV = doc.createElement("button");
+      hideV.type = "button";
+      hideV.className = "ft-chip hide-toggle" + (state.hideVerified ? " active" : "");
+      hideV.textContent = (state.hideVerified ? "\u2713 " : "") + "Onayl\u0131lar\u0131 gizle" + (vCount ? " (" + vCount + ")" : "");
+      hideV.addEventListener("click", () => {
+        state.hideVerified = !state.hideVerified;
+        if (state.hideVerified && state.listFilter === "verified") state.listFilter = "all";
+        state.shownLimit = FT_PAGE_LIMIT;
+        render();
+      });
+      const hideP = doc.createElement("button");
+      hideP.type = "button";
+      hideP.className = "ft-chip hide-toggle" + (state.hidePrivate ? " active" : "");
+      hideP.textContent = (state.hidePrivate ? "\u2713 " : "") + "Gizlileri gizle" + (pCount ? " (" + pCount + ")" : "");
+      hideP.addEventListener("click", () => {
+        state.hidePrivate = !state.hidePrivate;
+        if (state.hidePrivate && state.listFilter === "private") state.listFilter = "all";
+        state.shownLimit = FT_PAGE_LIMIT;
+        render();
+      });
+      chips.append(hideV, hideP);
+    };
+
     const renderChangesTab = (parent, sel) => {
       const { diff } = sel;
       if (diff.isBaseline) {
@@ -7424,6 +7842,7 @@
         });
         chips.append(chip);
       }
+      appendHideChips(chips, diff.transitions.map(tr => tr.id));
       parent.append(chips);
       renderSearchToolbar(parent, { showSort: false });
 
@@ -7431,7 +7850,7 @@
       parent.append(listMount);
       listRenderer = mount => {
         if (state.changeFilter === "usernames") {
-          const items = diff.usernameChanges.filter(c => matchesSearch(c.id, c.from + " " + c.to));
+          const items = diff.usernameChanges.filter(c => passesHideFilters(c.id) && matchesSearch(c.id, c.from + " " + c.to));
           if (!items.length) {
             const empty = doc.createElement("div");
             empty.className = "ft-empty";
@@ -7454,7 +7873,7 @@
 
         const items = getFilteredTransitions(diff);
         const unameItems = state.changeFilter === "all"
-          ? diff.usernameChanges.filter(c => matchesSearch(c.id, c.from + " " + c.to))
+          ? diff.usernameChanges.filter(c => passesHideFilters(c.id) && matchesSearch(c.id, c.from + " " + c.to))
           : [];
         if (!items.length && !unameItems.length) {
           const empty = doc.createElement("div");
@@ -7548,11 +7967,19 @@
         chip.textContent = label;
         chip.addEventListener("click", () => {
           state.listFilter = key;
+          if (key === "verified") state.hideVerified = false;
+          if (key === "private") state.hidePrivate = false;
           state.shownLimit = FT_PAGE_LIMIT;
           render();
         });
         chips.append(chip);
       }
+      const tabIds = tabKey === "notFollowingBack" ? diff.curr.notFollowingBack
+        : tabKey === "notFollowedBack" ? diff.curr.notFollowedBack
+        : tabKey === "mutual" ? diff.curr.mutual
+        : tabKey === "followers" ? diff.curr.followers
+        : diff.curr.following;
+      appendHideChips(chips, tabIds);
       parent.append(chips);
       renderSearchToolbar(parent, { showSort: tabKey === "notFollowingBack" || tabKey === "notFollowedBack" || tabKey === "mutual" });
 
@@ -7766,6 +8193,7 @@
   }
 
   function openFollowTracker(username = null) {
+    ftSyncInstagramTheme();
     const clean = ftNormalizeUsernameInput(username);
     if (clean) ftSaveProfileHint(clean);
     if (AUTO_START) {
@@ -7803,7 +8231,14 @@
       showGalleryOfPage(gallery);
       return;
     }
-    window.__instagramDownloader = startButtons();
+    const stopThemeWatch = ftWatchInstagramTheme();
+    const buttons = startButtons();
+    window.__instagramDownloader = {
+      stop() {
+        stopThemeWatch();
+        buttons.stop();
+      },
+    };
     if (!AUTO_START) toast("Instagram Downloader is on. Click the bookmarklet again to turn it off.");
   }
 

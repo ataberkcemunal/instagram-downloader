@@ -33,13 +33,16 @@ highlights and profile pictures, at the largest size Instagram has.
   without false unfollows). Compare the latest scan—or any two snapshots—across all 12
   relationship transitions, including:
   - Accounts the profile follows who don't follow back (`Geri Takip Etmeyen`) and the reverse
-    (`Profilin Etmedikleri`), with duration streaks and search/filters.
+    (`Profilin Etmedikleri`), with duration streaks, search, and combinable filters including
+    hiding verified (`Onaylıları gizle`) and private (`Gizlileri gizle`) accounts.
   - Per-scan alert for anyone newly entering the "not following back" list (split by unfollowed
     vs. newly followed).
   - Mutual breaks (`M → N`), where someone both unfollowed and stopped being followed at the
     same time (soft-block, block, or account deactivation), with an optional per-row account
     status check and reactivation detection.
-  - Full snapshot history, per-account timeline modal, JSON backup/import, and CSV export.
+  - Full snapshot history, per-account timeline modal, configurable scan speed (`Hızlı` /
+    `Dengeli` / `Güvenli`), automatic Light/Dark theme synced with Instagram (with manual
+    override), JSON backup/import, and CSV export.
 
 ## Install
 
