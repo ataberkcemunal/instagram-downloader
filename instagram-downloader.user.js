@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Downloader
-// @version      1.2.19
-// @description  Adds download buttons to photos, videos, stories and profile pictures on Instagram.
+// @version      1.2.20
+// @description  Instagram’da fotoğraf, video, hikâye ve profil fotoğrafı indirme düğmeleri ve takip takibi.
 // @match        https://www.instagram.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -10,7 +10,7 @@
 // @grant        GM_registerMenuCommand
 // @sandbox      raw
 // @inject-into  page
-// @run-at       document-idle
+// @run-at       document-start
 // @updateURL    https://raw.githubusercontent.com/ataberkcemunal/instagram-downloader/main/instagram-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/ataberkcemunal/instagram-downloader/main/instagram-downloader.user.js
 // ==/UserScript==
@@ -47,6 +47,7 @@
  *                and following snapshots per profile, compares any two snapshots across all
  *                12 relationship transitions (including new non-followers-back, mutual breaks,
  *                username changes and reappearances), and exports JSON backups and CSV lists.
+ *                The profile's counts show how much they changed since the last record.
  *
  * As a bookmarklet, each click turns the toolbars on or off. As a userscript (AUTO_START),
  * they appear on their own when Instagram loads.
@@ -257,7 +258,7 @@
 
   function fetchBlob(url) {
     return fetch(url).then(response => {
-      if (!response.ok) throw new Error("Download failed (" + response.status + ").");
+      if (!response.ok) throw new Error("İndirilemedi (" + response.status + ").");
       return response.blob();
     });
   }
@@ -638,7 +639,7 @@
     const trak = moov && findBox(childBoxes(bytes, moov), "trak");
     const tkhd = trak && boxAt(bytes, trak, ["tkhd"]);
     const mdhd = trak && boxAt(bytes, trak, ["mdia", "mdhd"]);
-    if (!tkhd || !mdhd) throw new Error("Not an MP4 track.");
+    if (!tkhd || !mdhd) throw new Error("Dosya bir MP4 parçası değil.");
     const view = view32(bytes);
     const tkhdVersion = bytes[tkhd.start + 8];
     const trackIdAt = tkhd.start + 12 + (tkhdVersion === 1 ? 16 : 8);
@@ -656,7 +657,7 @@
       }
       fragments.push({ bytes, moof: box, mdat, time: time / timescale });
     });
-    if (!fragments.length) throw new Error("Not a fragmented MP4.");
+    if (!fragments.length) throw new Error("Dosya parçalı bir MP4 değil.");
     return { bytes, top, moov, trak, trackId: view.getUint32(trackIdAt), trackIdAt: trackIdAt - trak.start, fragments };
   }
 
@@ -724,7 +725,7 @@
       const mdat = bytes.subarray(fragment.mdat.start, fragment.mdat.start + fragment.mdat.size);
       /* The data must follow its moof directly, as in the original file. */
       if (fragment.mdat.start !== fragment.moof.start + fragment.moof.size) {
-        throw new Error("Unexpected layout between moof and mdat.");
+        throw new Error("MP4 dosyasının yapısı beklenenden farklı.");
       }
       parts.push(moof, mdat);
       at += moof.length + mdat.length;
@@ -989,7 +990,7 @@
       } catch (ignored) {}
       const downloadedAlready = isDownloaded(key);
       button.classList.toggle("downloaded", downloadedAlready);
-      button.title = downloadedAlready ? label + " · Downloaded, click to download again" : label;
+      button.title = downloadedAlready ? label + " · İndirildi, yeniden indirmek için tıkla" : label;
       button.setAttribute("aria-label", button.title);
     };
     if (done) {
@@ -1035,7 +1036,7 @@
           button.classList.remove("busy");
           setIcon(iconName);
           console.error("[Instagram Downloader]", error);
-          win.alert(error?.message || "Download failed.");
+          win.alert(error?.message || "İndirilemedi.");
         });
     });
     return button;
@@ -1072,7 +1073,7 @@
 
   /* ---------- Opening in a tab ---------- */
 
-  const POPUPS_BLOCKED = "Allow pop-ups for instagram.com to open media in a new tab.";
+  const POPUPS_BLOCKED = "Yeni sekmede açmak için instagram.com'un açılır pencerelerine izin ver.";
 
   /* Opened at once, before any waiting, so popup blockers allow it; filled in later. A tab can be
      opened from another tab of ours (from) as well. */
@@ -1086,12 +1087,15 @@
     return tab;
   }
 
-  function showLoading(tab) {
-    tab.document.title = "Loading…";
+  /* themed: a page that follows Instagram's light or dark mode; a photo or video tab is always
+     dark. */
+  function showLoading(tab, themed = false) {
+    const light = themed && ftApplyTheme(tab.document).effective === "light";
+    tab.document.title = "Yükleniyor…";
     tab.document.body.style.cssText =
-      "margin:0;min-height:100vh;background:#111;color:#888;font:14px -apple-system,sans-serif;" +
-      "display:flex;align-items:center;justify-content:center";
-    tab.document.body.textContent = "Loading…";
+      "margin:0;min-height:100vh;background:" + (light ? "#fafafa" : "#111") + ";color:" + (light ? "#5b6472" : "#888") +
+      ";font:14px -apple-system,sans-serif;display:flex;align-items:center;justify-content:center";
+    tab.document.body.textContent = "Yükleniyor…";
   }
 
   /* Runs the handler when a plain letter key is pressed (no Command, Ctrl or Alt). */
@@ -1178,11 +1182,11 @@
 
     const save = async () => {
       const file = blob || await fetchBlob(url).catch(() => {
-        throw new Error("Couldn't download this file. Right-click the image and choose \"Save Image As\".");
+        throw new Error("Dosya indirilemedi. Resme sağ tıklayıp \"Resmi farklı kaydet\"i seç.");
       });
       saveBlob(tab, file, name);
     };
-    const [downloadButton] = addTabButtons(tab, [["download", "Download (S)", save]]);
+    const [downloadButton] = addTabButtons(tab, [["download", "İndir (S)", save]]);
     onKey(doc, "s", () => downloadButton.click());
     tab.focus();
   }
@@ -1224,8 +1228,8 @@
           const context = canvas.getContext("2d");
           context.drawImage(video, 0, 0);
           const alpha = context.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data[3];
-          if (!alpha) throw new Error("The frame came out empty.");
-          canvas.toBlob(blob => finish(blob ? null : new Error("Couldn't create the image."), blob), "image/png");
+          if (!alpha) throw new Error("Kare boş çıktı.");
+          canvas.toBlob(blob => finish(blob ? null : new Error("Resim oluşturulamadı."), blob), "image/png");
         } catch (error) {
           finish(error);
         }
@@ -1248,7 +1252,7 @@
         video.addEventListener("seeked", drawWhenReady, { once: true });
         video.currentTime = 0;
       };
-      timer = setTimeout(() => finish(new Error("Couldn't reach the video's first frame.")), 10000);
+      timer = setTimeout(() => finish(new Error("Videonun ilk karesine ulaşılamadı.")), 10000);
       if (video.readyState >= 2 && video.videoWidth) start();
       else video.addEventListener("loadeddata", start, { once: true });
     });
@@ -1277,7 +1281,7 @@
         player.removeAttribute("crossorigin");
         player.src = url;
       } else {
-        player.replaceWith(doc.createTextNode("This video can't be played here, but it can still be downloaded."));
+        player.replaceWith(doc.createTextNode("Bu video burada oynatılamıyor ama yine de indirilebilir."));
       }
     });
     doc.body.append(player);
@@ -1327,10 +1331,10 @@
     let file = null;
     const saveVideo = async () => {
       file = file || await fetchVideoFile(url, source.audioUrl).catch(() => {
-        throw new Error("Couldn't download the video. Right-click it and choose \"Save Video As\".");
+        throw new Error("Video indirilemedi. Videoya sağ tıklayıp \"Videoyu farklı kaydet\"i seç.");
       });
       saveBlob(tab, file.video, name);
-      if (file.audio) saveBlob(tab, file.audio, base + " " + stamp + " audio.m4a");
+      if (file.audio) saveBlob(tab, file.audio, base + " " + stamp + " ses.m4a");
     };
     const saveFrame = () => {
       const attempts = [
@@ -1339,14 +1343,14 @@
         () => source.cover ? fetchBlob(source.cover) : Promise.reject(),
       ];
       return attempts.reduce((previous, attempt) => previous.catch(attempt), Promise.reject())
-        .catch(() => { throw new Error("Couldn't capture the first frame."); })
-        .then(blob => saveBlob(tab, blob, base + " " + stamp + " first frame." + extensionOf(blob.type)));
+        .catch(() => { throw new Error("İlk kare alınamadı."); })
+        .then(blob => saveBlob(tab, blob, base + " " + stamp + " ilk kare." + extensionOf(blob.type)));
     };
 
     /* The first frame only for stories (source.story). */
     const [downloadButton, frameButton] = addTabButtons(tab, [
-      ["download", "Download video (S)", saveVideo],
-      ...(source.story ? [["frame", "Download first frame as a photo (F)", saveFrame]] : []),
+      ["download", "Videoyu indir (S)", saveVideo],
+      ...(source.story ? [["frame", "İlk kareyi fotoğraf olarak indir (F)", saveFrame]] : []),
     ]);
     onKey(doc, "s", () => downloadButton.click());
     if (frameButton) onKey(doc, "f", () => frameButton.click());
@@ -1378,10 +1382,10 @@
       /* Without a video address, at least the first frame is shown. */
       captureFirstFrame(media)
         .catch(() => cover ? fetchBlob(cover) : Promise.reject())
-        .then(blob => showImage(tab, { blob }, base + " first frame"))
+        .then(blob => showImage(tab, { blob }, base + " ilk kare"))
         .catch(() => {
           if (!tab.closed) tab.close();
-          alert("Couldn't get the video or its first frame. Try again once the video starts playing.");
+          alert("Video veya ilk karesi alınamadı. Video oynamaya başlayınca yeniden dene.");
         });
     });
   }
@@ -1392,12 +1396,12 @@
     const stamp = fileStamp();
     if (media.tagName === "VIDEO") {
       const { url, audioUrl, item } = await resolveVideo(media, findVideoItem(media));
-      if (!url) throw new Error("Couldn't find the video's address. Try again once it starts playing.");
+      if (!url) throw new Error("Videonun adresi bulunamadı. Video oynamaya başlayınca yeniden dene.");
       const base = await fileBase(findUsername(media, item), item);
       /* Picture and sound in separate files are joined into one. */
       const file = await fetchVideoFile(url, audioUrl);
       saveBlob(window, file.video, base + " " + stamp + ".mp4");
-      if (file.audio) saveBlob(window, file.audio, base + " " + stamp + " audio.m4a");
+      if (file.audio) saveBlob(window, file.audio, base + " " + stamp + " ses.m4a");
       return;
     }
     /* A video's cover saves the video. */
@@ -1427,7 +1431,7 @@
         const fetched = (await fetchMediaInfo(pk)).find(item => item.code === code || keyOfItem(item) === "m:" + pk);
         if (isComplete(fetched)) post = fetched;
       }
-      if (!isComplete(post)) throw new Error("Couldn't load all the slides of this post.");
+      if (!isComplete(post)) throw new Error("Bu gönderinin tüm slaytları yüklenemedi.");
       const items = post.carousel_media;
       const user = post.user || post.owner;
       const owner = user?.username || "";
@@ -1444,18 +1448,18 @@
           if (video) {
             const manifest = item.video_dash_manifest;
             const url = media.video || (manifest && bestDashUrl(manifest));
-            if (!url) throw new Error("Couldn't find the video's address.");
+            if (!url) throw new Error("Videonun adresi bulunamadı.");
             const file = await fetchVideoFile(url, !media.video && dashAudioUrl(manifest));
             saveBlob(window, file.video, name + ".mp4");
-            if (file.audio) saveBlob(window, file.audio, name + " audio.m4a");
+            if (file.audio) saveBlob(window, file.audio, name + " ses.m4a");
           } else {
-            if (!media.image) throw new Error("Couldn't find the photo's address.");
+            if (!media.image) throw new Error("Fotoğrafın adresi bulunamadı.");
             const blob = await fetchBlob(media.image);
             saveBlob(window, blob, name + "." + extensionOf(blob.type));
           }
           markDownloaded(media.key || (!video && "f:" + fileOf(media.image)), false, {
             owner, name: user?.full_name || "", text: (post.caption?.text || "").trim(), link,
-            kind: (video ? "Video " : "Photo ") + (index + 1) + "/" + items.length, picture: media.image,
+            kind: (video ? "Video " : "Fotoğraf ") + (index + 1) + "/" + items.length, picture: media.image,
           });
         } catch (error) {
           failed++;
@@ -1465,8 +1469,8 @@
         if (index + 1 < items.length) await waitIn(window, 400);
       }
       repaintAll();
-      toast(failed ? failed + " of " + items.length + " slides couldn't be downloaded." :
-        items.length + " slides sent to the browser for download.");
+      toast(failed ? items.length + " slayttan " + failed + " tanesi indirilemedi." :
+        items.length + " slayt indirilmek üzere tarayıcıya gönderildi.");
     } finally {
       activeCarouselDownloads.delete(code);
     }
@@ -1479,10 +1483,10 @@
     if (!item?.image_versions2?.candidates?.length) item = (await resolveVideo(video, item)).item || item;
     const candidates = item?.image_versions2?.candidates || [];
     const url = candidates.length ? widest(candidates).url : video.poster || null;
-    if (!url) throw new Error("Couldn't find this video's cover.");
+    if (!url) throw new Error("Bu videonun kapağı bulunamadı.");
     const blob = await fetchBlob(url);
     const base = await fileBase(findUsername(video, item), item);
-    saveBlob(window, blob, base + " " + fileStamp() + " cover." + extensionOf(blob.type));
+    saveBlob(window, blob, base + " " + fileStamp() + " kapak." + extensionOf(blob.type));
   }
 
   /* A preview: media inside a link to its post or Reel (grid and Explore tiles). */
@@ -1498,7 +1502,7 @@
     probe.src = url;
     try {
       return await captureFirstFrame(probe).catch(() => {
-        throw new Error("Couldn't capture the first frame.");
+        throw new Error("İlk kare alınamadı.");
       });
     } finally {
       probe.removeAttribute("src");
@@ -1509,20 +1513,20 @@
   /* The first frame of the video an image stands for. */
   async function downloadImageVideoFrame(image) {
     const source = await imageVideoSource(image);
-    if (!source) throw new Error("This isn't a video.");
+    if (!source) throw new Error("Bu bir video değil.");
     const blob = await firstFrameOfUrl(source.url);
     const base = await fileBase(findUsername(image, source.item), source.item);
-    saveBlob(window, blob, base + " " + fileStamp() + " first frame." + extensionOf(blob.type));
+    saveBlob(window, blob, base + " " + fileStamp() + " ilk kare." + extensionOf(blob.type));
   }
 
   /* The cover of the video an image stands for (a Reel shared in messages): the full-size
      picture Instagram shows before the video plays. */
   async function downloadImageVideoCover(image) {
     const source = await imageVideoSource(image);
-    if (!source?.cover) throw new Error("Couldn't find this video's cover.");
+    if (!source?.cover) throw new Error("Bu videonun kapağı bulunamadı.");
     const blob = await fetchBlob(source.cover);
     const base = await fileBase(findUsername(image, source.item), source.item);
-    saveBlob(window, blob, base + " " + fileStamp() + " cover." + extensionOf(blob.type));
+    saveBlob(window, blob, base + " " + fileStamp() + " kapak." + extensionOf(blob.type));
   }
 
   /* The video an image stands for, when the image is a video's cover: a story video shared in
@@ -1617,11 +1621,11 @@
     } catch (error) {
       item = (await resolveVideo(video, item)).item || item;
       const candidates = item?.image_versions2?.candidates || [];
-      if (!candidates.length) throw new Error("Couldn't capture the first frame.");
+      if (!candidates.length) throw new Error("İlk kare alınamadı.");
       blob = await fetchBlob(widest(candidates).url);
     }
     const base = await fileBase(findUsername(video, item), item);
-    saveBlob(window, blob, base + " " + stamp + " first frame." + extensionOf(blob.type));
+    saveBlob(window, blob, base + " " + stamp + " ilk kare." + extensionOf(blob.type));
   }
 
   /* ---------- Reel tiles ---------- */
@@ -1643,13 +1647,13 @@
   const reelInfos = new Map();
   function reelTileSource(link) {
     const code = link.getAttribute("href").match(/\/reel\/([A-Za-z0-9_-]+)/)?.[1];
-    if (!code) return Promise.reject(new Error("Couldn't find this Reel."));
+    if (!code) return Promise.reject(new Error("Bu Reels videosu bulunamadı."));
     if (!reelInfos.has(code)) {
       reelInfos.set(code, fetch("/api/v1/media/" + shortcodeToPk(code) + "/info/", { credentials: "include", headers: { "X-IG-App-ID": APP_ID } })
         .then(response => response.ok ? response.json() : null)
         .then(async data => {
           const item = data?.items?.[0];
-          if (!item) throw new Error("Instagram didn't return this Reel. Try again in a moment.");
+          if (!item) throw new Error("Instagram bu Reels videosunu vermedi. Biraz sonra yeniden dene.");
           const videos = item.video_versions || [];
           const covers = item.image_versions2?.candidates || [];
           const username = item.user?.username || profileOfPage() || "instagram";
@@ -1673,8 +1677,8 @@
     if (!tab) return;
     reelTileSource(link).then(({ video, cover, base }) => {
       if (video) showVideo(tab, video, base, { cover, story: false });
-      else if (cover) showImageUrl(tab, cover, base + " cover");
-      else throw new Error("Couldn't find this Reel's video.");
+      else if (cover) showImageUrl(tab, cover, base + " kapak");
+      else throw new Error("Bu Reels'in videosu bulunamadı.");
     }).catch(error => {
       if (!tab.closed) tab.close();
       alert(error.message);
@@ -1683,15 +1687,15 @@
 
   async function downloadReelTile(link) {
     const { video, base } = await reelTileSource(link);
-    if (!video) throw new Error("Couldn't find this Reel's video.");
+    if (!video) throw new Error("Bu Reels'in videosu bulunamadı.");
     saveBlob(window, await fetchBlob(video), base + " " + fileStamp() + ".mp4");
   }
 
   async function downloadReelTileCover(link) {
     const { cover, base } = await reelTileSource(link);
-    if (!cover) throw new Error("Couldn't find this Reel's cover.");
+    if (!cover) throw new Error("Bu Reels'in kapağı bulunamadı.");
     const blob = await fetchBlob(cover);
-    saveBlob(window, blob, base + " " + fileStamp() + " cover." + extensionOf(blob.type));
+    saveBlob(window, blob, base + " " + fileStamp() + " kapak." + extensionOf(blob.type));
   }
 
   /* ---------- Profile pictures ---------- */
@@ -1705,15 +1709,13 @@
   }
 
   /* The largest profile picture (up to 1080 px). The account id comes from the profile page and
-     the picture from Instagram's user info endpoint, which doesn't always answer; then null. */
+     the picture from Instagram's profile query; null if it doesn't answer. */
   async function fetchHdAvatarUrl(username) {
     try {
       const html = await fetchProfilePage(username);
       const pk = html.match(/"profile_id":"(\d+)"/)?.[1];
       if (!pk) return null;
-      const response = await fetch("/api/v1/users/" + pk + "/info/", { credentials: "include", headers: { "X-IG-App-ID": APP_ID } });
-      if (!response.ok) return null;
-      const user = (await response.json()).user;
+      const { user } = await fetchProfileById(pk);
       if (user?.username !== username) return null;
       return user.hd_profile_pic_url_info?.url || user.profile_pic_url_hd || null;
     } catch (error) {
@@ -1748,13 +1750,13 @@
     const { username, url } = await avatarSource(image);
     const blob = await fetchBlob(url);
     const base = await fileBase(username, null);
-    saveBlob(window, blob, base + " profile picture " + fileStamp() + "." + extensionOf(blob.type));
+    saveBlob(window, blob, base + " profil fotoğrafı " + fileStamp() + "." + extensionOf(blob.type));
   }
 
   function openAvatar(image) {
     const tab = openLoadingTab();
     if (!tab) return;
-    avatarSource(image).then(async ({ username, url }) => showImageUrl(tab, url, (await fileBase(username, null)) + " profile picture"));
+    avatarSource(image).then(async ({ username, url }) => showImageUrl(tab, url, (await fileBase(username, null)) + " profil fotoğrafı"));
   }
 
   /* ---------- Highlight covers ---------- */
@@ -1785,7 +1787,7 @@
   async function highlightFileBase(link) {
     const username = profileOfPage() || "instagram";
     const title = cleanName(link.textContent);
-    return (await fileBase(username, null)) + " highlight" + (title ? " " + title : "");
+    return (await fileBase(username, null)) + " öne çıkan" + (title ? " " + title : "");
   }
 
   function openHighlightCover(link) {
@@ -1793,7 +1795,7 @@
     if (!tab) return;
     const image = link.querySelector("img");
     Promise.all([highlightCoverUrl(highlightIdOf(link), image ? largestImageUrl(image, null) : null), highlightFileBase(link)])
-      .then(([url, base]) => showImageUrl(tab, url, base + " cover"));
+      .then(([url, base]) => showImageUrl(tab, url, base + " kapak"));
   }
 
   /* ---------- All highlights in one tab ---------- */
@@ -1837,7 +1839,7 @@
     let refreshed = false;
     for (let attempt = 0; ; attempt++) {
       const { dtsg, lsd } = await pageTokens(refreshed);
-      if (!dtsg) throw new Error("Couldn't read Instagram's session. Reload the page and try again.");
+      if (!dtsg) throw new Error("Instagram oturumu okunamadı. Sayfayı yenileyip yeniden dene.");
       const response = await graphqlRequest(query, variables, dtsg, lsd).catch(() => null);
       let data = null;
       try {
@@ -1855,8 +1857,8 @@
         continue;
       }
       throw new Error(status === 429
-        ? "Instagram is refusing requests for a while (too many). Try again in a few minutes."
-        : "Instagram didn't return " + what + (data?.errors?.[0]?.summary ? " (" + data.errors[0].summary + ")" : "") + ".");
+        ? "Instagram çok fazla istek nedeniyle bir süre yanıt vermiyor. Birkaç dakika sonra yeniden dene."
+        : "Instagram " + what + " vermedi" + (data?.errors?.[0]?.summary ? " (" + data.errors[0].summary + ")" : "") + ".");
     }
   }
 
@@ -1880,6 +1882,59 @@
     return fetch("/graphql/query", { method: "POST", credentials: "include", headers, body });
   }
 
+  /* The request Instagram's profile page sends for an account, by its ID. The older addresses for
+     this (web_profile_info, /users/<id>/info/) no longer answer (December 2026). */
+  const PROFILE_QUERY = { docId: "29442174885450179", name: "PolarisProfilePageContentQuery" };
+  const PROFILE_VARIABLES = {
+    enable_integrity_filters: true,
+    __relay_internal__pv__PolarisCannesGuardianExperienceEnabledrelayprovider: true,
+    __relay_internal__pv__PolarisCASB976ProfileEnabledrelayprovider: false,
+    __relay_internal__pv__PolarisProfileInformTreatmentBannerEnabledrelayprovider: false,
+    __relay_internal__pv__PolarisWebSchoolsEnabledrelayprovider: false,
+    __relay_internal__pv__PolarisProfileRingsGradientEnabledrelayprovider: true,
+    __relay_internal__pv__PolarisLegalReportEnabledrelayprovider: false,
+    __relay_internal__pv__PolarisRepostsConsumptionEnabledrelayprovider: true,
+    __relay_internal__pv__PolarisShortDramaEnabledrelayprovider: true,
+  };
+  /* Instagram's error codes: an ID it has no account for, and too many requests. */
+  const NO_SUCH_ACCOUNT = 1675030;
+  const TOO_MANY_QUERIES = 1675004;
+
+  /* An account by its ID: { user }, { missing: true } (Instagram has no such account to show; see
+     profileQueryWorks) or { errorKind }: "auth", "rate_limit", "server" or "changed" (an answer
+     that isn't understood, as when Instagram retires the query). */
+  async function fetchProfileById(id) {
+    for (const fresh of [false, true]) {
+      const { dtsg, lsd } = await pageTokens(fresh);
+      if (!dtsg) return { errorKind: "auth" };
+      const response = await graphqlRequest(PROFILE_QUERY, { ...PROFILE_VARIABLES, id: String(id) }, dtsg, lsd).catch(() => null);
+      if (!response || response.status >= 500) return { errorKind: "server" };
+      if (response.status === 429) return { errorKind: "rate_limit" };
+      let answer = null;
+      try {
+        answer = JSON.parse(await response.text());
+      } catch (error) {}
+      const user = answer?.data?.user;
+      if (user) return String(user.pk ?? user.id) === String(id) ? { user } : { errorKind: "changed" };
+      const codes = (answer?.errors || []).map(error => error.code);
+      if (codes.includes(TOO_MANY_QUERIES)) return { errorKind: "rate_limit" };
+      if (codes.includes(NO_SUCH_ACCOUNT) || answer?.data?.user === null) return { missing: true };
+      /* Expired tokens look like any other refusal: once more with new ones. */
+    }
+    return { errorKind: "changed" };
+  }
+
+  /* "No such account" is a general error, so it only counts while the same query does find an
+     account that certainly exists: the viewer's own. Remembered for five minutes. */
+  let profileQuerySeenAt = 0;
+  async function profileQueryWorks() {
+    if (Date.now() - profileQuerySeenAt < 5 * 60 * 1000) return true;
+    const viewer = await ftEnsureViewerId();
+    if (!viewer || !(await fetchProfileById(viewer)).user) return false;
+    profileQuerySeenAt = Date.now();
+    return true;
+  }
+
   /* The highlights with these ids, each with its title and stories, in the order asked. */
   async function fetchHighlightReels(ids, tab) {
     const reelIds = ids.map(id => "highlight:" + id);
@@ -1888,7 +1943,7 @@
       reel_ids: reelIds,
       first: reelIds.length,
       __relay_internal__pv__PolarisCommunityNoteStoriesLabelEnabledrelayprovider: true,
-    }, "these highlights", tab);
+    }, "öne çıkanları", tab);
     return connection.edges.map(edge => edge.node);
   }
 
@@ -1906,20 +1961,22 @@
     };
   }
 
+  const HIGHLIGHT_LIST_QUERY = {
+    docId: "29801247896135976",
+    name: "PolarisProfileStoryHighlightsTrayContentQuery",
+    root: "highlights",
+  };
   /* Every highlight of the profile, as Instagram lists them: id, title and cropped cover, in the
      profile's order. The row on the page can't be relied on for this: it holds only the circles
      in sight and a few around them. null if Instagram doesn't answer. */
   async function fetchHighlightList(username) {
     const id = (await profileInfo(username))?.id;
     if (!id) return null;
-    const response = await fetch("/api/v1/highlights/" + id + "/highlights_tray/",
-      { credentials: "include", headers: { "X-IG-App-ID": APP_ID } });
-    const tray = response.ok ? (await response.json())?.tray : null;
-    if (!Array.isArray(tray)) return null;
-    return tray.map(reel => ({
-      id: String(reel.id || "").replace(/^highlight:/, ""),
-      title: reel.title || "",
-      picture: reel.cover_media?.cropped_image_version?.url || null,
+    const { edges } = await graphqlConnection(HIGHLIGHT_LIST_QUERY, { first: "100", user_id: id }, "öne çıkanların listesini");
+    return edges.map(({ node }) => ({
+      id: String(node?.id || "").replace(/^highlight:/, ""),
+      title: node?.title || "",
+      picture: node?.cover_media?.cropped_image_version?.url || null,
     })).filter(reel => /^\d+$/.test(reel.id));
   }
 
@@ -1935,41 +1992,47 @@
   }
 
   const GALLERY_CSS = [
-    "body{margin:0;background:#111;color:#ddd;font:14px -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}",
+    ":root{--g-bg:#111;--g-text:#ddd;--g-strong:#fff;--g-muted:#888;--g-link:#8ab4f8;--g-tile:#1d1d1d;--g-thumb:#222;--g-card:#181818;",
+    "--g-multi:#161a22;--g-multi-line:rgba(138,180,248,.4);--g-count:#a8c7fa;--g-count-bg:rgba(138,180,248,.18);--g-media:#0b0b0b;--g-btn:#222;--g-line:#333}",
+    ":root[data-ft-theme='light']{--g-bg:#fafafa;--g-text:#262626;--g-strong:#111;--g-muted:#5b6472;--g-link:#0064e0;--g-tile:#fff;--g-thumb:#e5e7eb;--g-card:#fff;",
+    "--g-multi:#eff6ff;--g-multi-line:rgba(0,100,224,.35);--g-count:#0052b8;--g-count-bg:rgba(0,100,224,.12);--g-media:#f0f1f3;--g-btn:#fff;--g-line:#d5dae2}",
+    "body{margin:0;background:var(--g-bg);color:var(--g-text);font:14px -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}",
     "main{max-width:1600px;margin:0 auto;padding:28px 28px 80px}",
-    "h1{margin:0 0 4px;font-size:22px;font-weight:600;color:#fff}",
-    "h1 a{margin-left:12px;font-size:14px;color:#8ab4f8;text-decoration:none;white-space:nowrap}",
+    "h1{margin:0 0 4px;font-size:22px;font-weight:600;color:var(--g-strong)}",
+    ".ft-btn{margin-left:12px;padding:6px 12px;border:1px solid var(--g-line);border-radius:999px;background:var(--g-btn);color:var(--g-text);font:600 12px/1.2 inherit;font-family:inherit;cursor:pointer;vertical-align:middle}",
+    ".ft-btn:hover{border-color:var(--g-muted)}",
+    "h1 a{margin-left:12px;font-size:14px;color:var(--g-link);text-decoration:none;white-space:nowrap}",
     "h1 a:hover{text-decoration:underline}",
-    ".status{color:#888;margin-bottom:24px}",
+    ".status{color:var(--g-muted);margin-bottom:24px}",
     "section{margin:0 0 40px}",
-    ".head{display:flex;align-items:center;gap:14px;margin:0 0 12px;position:sticky;top:0;z-index:2;padding:10px 0;background:#111}",
-    ".head img{width:44px;height:44px;border-radius:50%;object-fit:cover;background:#222}",
-    "h2{margin:0;font-size:17px;font-weight:600;color:#fff}",
-    ".count{color:#888;font-size:13px}",
+    ".head{display:flex;align-items:center;gap:14px;margin:0 0 12px;position:sticky;top:0;z-index:2;padding:10px 0;background:var(--g-bg)}",
+    ".head img{width:44px;height:44px;border-radius:50%;object-fit:cover;background:var(--g-thumb)}",
+    "h2{margin:0;font-size:17px;font-weight:600;color:var(--g-strong)}",
+    ".count{color:var(--g-muted);font-size:13px}",
     ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px;align-items:start}",
-    ".tile{position:relative;border-radius:10px;overflow:hidden;background:#1d1d1d}",
-    ".tile img,.tile video{display:block;width:100%;height:auto;background:#1d1d1d}",
+    ".tile{position:relative;border-radius:10px;overflow:hidden;background:var(--g-tile)}",
+    ".tile img,.tile video{display:block;width:100%;height:auto;background:var(--g-tile)}",
     ".tile img{cursor:zoom-in}",
     ".tile instagram-downloader{position:absolute;inset:0;pointer-events:none;opacity:0;transition:opacity .15s}",
     ".tile:hover instagram-downloader,.tile:has(:focus-visible) instagram-downloader{opacity:1}",
     ".label{position:absolute;right:8px;top:8px;padding:2px 8px;border-radius:999px;background:rgba(0,0,0,.55);color:#fff;font-size:12px;pointer-events:none}",
-    ".info{padding:6px 10px 8px;color:#888;font-size:12px;display:flex;justify-content:space-between;gap:8px}",
-    ".note{color:#888;padding:8px 0}",
-    ".filter{display:inline-flex;align-items:center;gap:6px;margin:-12px 0 24px;color:#bbb;cursor:pointer;user-select:none}",
+    ".info{padding:6px 10px 8px;color:var(--g-muted);font-size:12px;display:flex;justify-content:space-between;gap:8px}",
+    ".note{color:var(--g-muted);padding:8px 0}",
+    ".filter{display:inline-flex;align-items:center;gap:6px;margin:-12px 0 24px;color:var(--g-text);cursor:pointer;user-select:none}",
     "main.only-multi .post.single{display:none}",
     /* Posts: a dense grid of cards, each as many cells wide as it has photos (set by layoutPosts);
        every photo in a 4:5 box like Instagram's grid, shown whole. */
     ".posts{--cell:190px;display:grid;grid-template-columns:repeat(var(--columns,4),minmax(0,1fr));grid-auto-flow:row dense;gap:14px}",
-    ".post{min-width:0;padding:8px;border-radius:12px;background:#181818}",
-    ".post.multi{background:#161a22;box-shadow:inset 0 0 0 1px rgba(138,180,248,.4)}",
-    ".post-head{display:flex;align-items:center;gap:8px;min-height:30px;margin:0 2px 8px;font-size:12px;color:#999}",
-    ".post-head .date{color:#eee;font-weight:600;white-space:nowrap}",
-    ".post-head .items-count{padding:1px 7px;border-radius:999px;background:rgba(138,180,248,.18);color:#a8c7fa;font-weight:600}",
+    ".post{min-width:0;padding:8px;border-radius:12px;background:var(--g-card)}",
+    ".post.multi{background:var(--g-multi);box-shadow:inset 0 0 0 1px var(--g-multi-line)}",
+    ".post-head{display:flex;align-items:center;gap:8px;min-height:30px;margin:0 2px 8px;font-size:12px;color:var(--g-muted)}",
+    ".post-head .date{color:var(--g-strong);font-weight:600;white-space:nowrap}",
+    ".post-head .items-count{padding:1px 7px;border-radius:999px;background:var(--g-count-bg);color:var(--g-count);font-weight:600}",
     ".post-head .spacer{flex:1}",
-    ".post-head a{color:#8ab4f8;text-decoration:none;white-space:nowrap}",
+    ".post-head a{color:var(--g-link);text-decoration:none;white-space:nowrap}",
     ".post-head instagram-downloader{margin-left:0!important}",
     ".post .grid{grid-template-columns:repeat(var(--span,1),minmax(0,1fr));gap:8px}",
-    ".post .tile img,.post .tile video{aspect-ratio:4/5!important;object-fit:contain;background:#0b0b0b}",
+    ".post .tile img,.post .tile video{aspect-ratio:4/5!important;object-fit:contain;background:var(--g-media)}",
     ".post .info{display:none}",
     ".titles{min-width:0}",
     ".count{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:70vw}",
@@ -2029,24 +2092,24 @@
       try {
         blob = await captureFirstFrame(probe);
       } catch (error) {
-        if (!media.image) throw new Error("Couldn't capture the first frame.");
+        if (!media.image) throw new Error("İlk kare alınamadı.");
         blob = await fetchBlob(media.image);
       } finally {
         probe.removeAttribute("src");
         probe.load();
       }
-      saveBlob(tab, blob, name + " first frame." + extensionOf(blob.type));
+      saveBlob(tab, blob, name + " ilk kare." + extensionOf(blob.type));
     };
     /* A post video's cover (Reels): the picture shown before it plays. */
     const saveCover = async () => {
       const blob = await fetchBlob(media.image);
-      saveBlob(tab, blob, name + " cover." + extensionOf(blob.type));
+      saveBlob(tab, blob, name + " kapak." + extensionOf(blob.type));
     };
     const host = makeHost(tab, PILL_CSS, [["post", [
-      ["open", "Open in new tab", openOne],
-      ...(media.video && story ? [["frame", "Download first frame as a photo", saveFrame]] : []),
-      ...(media.video && media.image && withCover ? [["cover", "Download cover", saveCover]] : []),
-      ["download", media.video ? "Download video" : "Download photo", save, media.key ? {
+      ["open", "Yeni sekmede aç", openOne],
+      ...(media.video && story ? [["frame", "İlk kareyi fotoğraf olarak indir", saveFrame]] : []),
+      ...(media.video && media.image && withCover ? [["cover", "Kapağı indir", saveCover]] : []),
+      ["download", media.video ? "Videoyu indir" : "Fotoğrafı indir", save, media.key ? {
         key: () => media.key, story: () => story, details: () => media.details ? { ...media.details, picture: media.image } : null,
       } : null],
     ]]]);
@@ -2061,7 +2124,7 @@
     const info = doc.createElement("div");
     info.className = "info";
     const when = doc.createElement("span");
-    when.textContent = media.taken ? media.taken.toLocaleString() : "";
+    when.textContent = media.taken ? media.taken.toLocaleString("tr-TR") : "";
     const size = doc.createElement("span");
     size.textContent = media.width && media.height ? media.width + "×" + media.height : "";
     info.append(when, size);
@@ -2076,25 +2139,30 @@
   /* The userscript opens a gallery at an address of its own and runs in that tab (see
      galleryOfPage), so it keeps loading after the profile's tab is closed or moves on, and can be
      reloaded or bookmarked. A bookmarklet isn't there in a new tab, so it fills an empty tab from
-     this one. The address is robots.txt because it is on Instagram's own site, which the
-     gallery's requests need, but doesn't start Instagram's app. */
-  const GALLERY_PAGE = "/robots.txt#instagram-downloader/";
+     this one. The address is on Instagram's own site, which the gallery's requests need, but
+     answers with an empty page, so nothing shows before the gallery. Earlier versions used
+     robots.txt, whose text flashed; those addresses still work. */
+  const GALLERY_PAGE = "/ajax/bz#instagram-downloader/";
+  const onGalleryPath = () => typeof location !== "undefined" && /^\/(?:ajax\/bz|robots\.txt)$/.test(location.pathname);
   function openGalleryPage(kind, username) {
+    ftSyncInstagramTheme();
     if (!window.open(GALLERY_PAGE + kind + "/" + username, "_blank")) alert(POPUPS_BLOCKED);
   }
 
   /* The gallery or tracker this tab's address asks for: { kind: "posts" | "highlights" | "follows",
      username }, or null. */
   function galleryOfPage() {
-    const full = location.pathname + location.hash;
-    const [, kind, username] = full.match(/^\/robots\.txt#instagram-downloader\/(posts|highlights)\/([A-Za-z0-9._]+)$/) || [];
+    if (!onGalleryPath()) return null;
+    const full = location.hash;
+    const [, kind, username] = full.match(/^#instagram-downloader\/(posts|highlights)\/([A-Za-z0-9._]+)$/) || [];
     if (kind) return { kind, username };
-    const followsMatch = full.match(/^\/robots\.txt#instagram-downloader\/follows(?:\/(id:\d+|[A-Za-z0-9._]+))?$/);
+    const followsMatch = full.match(/^#instagram-downloader\/follows(?:\/(id:\d+|[A-Za-z0-9._]+))?$/);
     if (followsMatch) return { kind: "follows", username: followsMatch[1] || null };
     return null;
   }
 
   function showGalleryOfPage({ kind, username }) {
+    showLoading(window, true);
     if (kind === "follows") {
       if (!window.__ftHashBound) {
         window.__ftHashBound = true;
@@ -2106,10 +2174,9 @@
       showFollowTracker(window, username);
       return;
     }
-    showLoading(window);
     const shown = kind === "posts" ? showAllPosts(window, username)
       : showAllHighlights(window, username, savedCircles(username));
-    shown.catch(error => reportInTab(window, error, "Couldn't load the " + kind + "."));
+    shown.catch(error => reportInTab(window, error, kind === "posts" ? "Gönderiler yüklenemedi." : "Öne çıkanlar yüklenemedi."));
   }
 
   /* Turns a loading tab into an empty gallery page with a heading (whose content it is, base, then
@@ -2122,6 +2189,8 @@
     const style = doc.createElement("style");
     style.textContent = GALLERY_CSS;
     doc.head.append(style);
+    ftApplyTheme(doc);
+    ftBindThemeLiveSync(tab);
     const main = doc.createElement("main");
     const h1 = doc.createElement("h1");
     h1.textContent = base + " · " + what;
@@ -2129,9 +2198,9 @@
     profile.href = "https://www.instagram.com/" + username + "/";
     profile.target = "_blank";
     profile.rel = "noopener";
-    profile.title = "Open the profile on Instagram";
-    profile.textContent = "Profile ↗";
-    h1.append(profile);
+    profile.title = "Profili Instagram'da aç";
+    profile.textContent = "Profil ↗";
+    h1.append(profile, ftMakeThemeButton(doc));
     const status = doc.createElement("div");
     status.className = "status";
     main.append(h1, status);
@@ -2180,7 +2249,7 @@
         }
         await waitIn(tab, 400);
       }
-      if (failed) throw new Error(failed + " of " + all.length + " files couldn't be downloaded.");
+      if (failed) throw new Error(all.length + " dosyadan " + failed + " tanesi indirilemedi.");
     }]]]]);
     host.style.marginLeft = "auto";
     entry.head.append(host);
@@ -2211,7 +2280,8 @@
     }
     const tab = openLoadingTab();
     if (!tab) return;
-    showAllHighlights(tab, username, circles).catch(error => reportInTab(tab, error, "Couldn't load the highlights."));
+    showLoading(tab, true);
+    showAllHighlights(tab, username, circles).catch(error => reportInTab(tab, error, "Öne çıkanlar yüklenemedi."));
   }
 
   /* The highlights whose circles are on the page: id, title and picture. */
@@ -2248,8 +2318,8 @@
   async function showAllHighlights(tab, username, shown) {
     const base = await fileBase(username, null);
     if (tab.closed) return;
-    const { doc, main, status } = galleryPage(tab, username, base, "Highlights");
-    status.textContent = "Loading the list of highlights…";
+    const { doc, main, status } = galleryPage(tab, username, base, "Öne Çıkanlar");
+    status.textContent = "Öne çıkanların listesi yükleniyor…";
 
     /* The highlights Instagram lists, then any circle on the page it didn't list; only the
        circles on the page if it doesn't answer. */
@@ -2257,14 +2327,14 @@
     if (tab.closed) return;
     const reels = listed?.length ? [...listed, ...shown.filter(reel => !listed.some(item => item.id === reel.id))] : shown;
     if (!reels.length) {
-      status.textContent = "Couldn't find this profile's highlights. Reload the page and try again.";
+      status.textContent = "Bu profilin öne çıkanları bulunamadı. Sayfayı yenileyip yeniden dene.";
       return;
     }
 
     /* Every section is laid out at once, in the profile's order, and filled in as its highlight
        arrives. */
     const sections = reels.map(reel => {
-      const entry = gallerySection(doc, main, { picture: reel.picture, title: reel.title || "Highlight", sub: "Waiting…" });
+      const entry = gallerySection(doc, main, { picture: reel.picture, title: reel.title || "Öne çıkan", sub: "Sırada…" });
       return { ...entry, id: reel.id, picture: reel.picture };
     });
 
@@ -2272,32 +2342,32 @@
     for (let start = 0; start < sections.length; start += HIGHLIGHTS_PER_REQUEST) {
       if (tab.closed) return;
       const batch = sections.slice(start, start + HIGHLIGHTS_PER_REQUEST);
-      status.textContent = "Loading highlights… " + start + " of " + sections.length;
-      for (const entry of batch) entry.count.textContent = "Loading…";
+      status.textContent = "Öne çıkanlar yükleniyor… " + start + " / " + sections.length;
+      for (const entry of batch) entry.count.textContent = "Yükleniyor…";
       let nodes;
       try {
         nodes = await fetchHighlightReels(batch.map(entry => entry.id), tab);
       } catch (error) {
-        for (const entry of sections.slice(start)) entry.count.textContent = "Not loaded";
+        for (const entry of sections.slice(start)) entry.count.textContent = "Yüklenmedi";
         throw error;
       }
       for (const entry of batch) {
         const node = nodes.find(reel => reel.id === "highlight:" + entry.id);
         if (!node) {
-          entry.count.textContent = "Couldn't load this highlight.";
+          entry.count.textContent = "Bu öne çıkan yüklenemedi.";
           continue;
         }
         stories += fillHighlightSection(tab, entry, node, base);
         /* The uncropped cover comes from the highlight's own page: one more request each. */
-        const coverName = base + " highlight" + (cleanName(node.title) ? " " + cleanName(node.title) : "") + " cover";
+        const coverName = base + " öne çıkan" + (cleanName(node.title) ? " " + cleanName(node.title) : "") + " kapak";
         const fallback = node.cover_media?.cropped_image_version?.url || null;
         const coverUrl = (await highlightCoverUrl(entry.id, entry.picture || fallback)) || fallback;
-        if (coverUrl && !tab.closed) entry.grid.prepend(mediaTile(tab, { image: coverUrl }, coverName, "Cover"));
+        if (coverUrl && !tab.closed) entry.grid.prepend(mediaTile(tab, { image: coverUrl }, coverName, "Kapak"));
       }
       if (start + HIGHLIGHTS_PER_REQUEST < sections.length) await waitIn(tab, HIGHLIGHTS_PAUSE);
     }
-    status.textContent = sections.length + (sections.length === 1 ? " highlight · " : " highlights · ") +
-      stories + (stories === 1 ? " story" : " stories") + ". Click a photo to open it; hover for download buttons.";
+    status.textContent = sections.length + " öne çıkan · " + stories +
+      " hikâye. Fotoğrafı açmak için tıkla; indirme düğmeleri için üzerine gel.";
   }
 
   /* Fills a highlight's section with its stories and a button that downloads them all. Returns
@@ -2306,8 +2376,8 @@
     const title = cleanName(node.title);
     if (node.title) entry.title.textContent = node.title;
     const items = node.items || [];
-    entry.count.textContent = items.length + (items.length === 1 ? " story" : " stories");
-    const prefix = base + " highlight" + (title ? " " + title : "");
+    entry.count.textContent = items.length + " hikâye";
+    const prefix = base + " öne çıkan" + (title ? " " + title : "");
     const used = new Map();
     const tiles = items.map(item => {
       const media = storyMedia(item);
@@ -2317,12 +2387,12 @@
       used.set(name, repeat);
       if (repeat > 1) name += " " + repeat;
       const details = { owner: node.user?.username || "", name: node.user?.full_name || "",
-        text: node.title ? "Highlight · " + node.title : "", kind: media.video ? "Story video" : "Story photo",
+        text: node.title ? "Öne çıkan · " + node.title : "", kind: media.video ? "Hikâye videosu" : "Hikâye fotoğrafı",
         link: "https://www.instagram.com/stories/highlights/" + entry.id + "/" };
       return mediaTile(tab, { ...media, details }, name, media.video ? "Video" : "", { story: true });
     });
     entry.grid.append(...tiles);
-    if (tiles.length) addDownloadAll(tab, entry, "Download the cover and all stories of this highlight");
+    if (tiles.length) addDownloadAll(tab, entry, "Bu öne çıkanın kapağını ve tüm hikâyelerini indir");
     return items.length;
   }
 
@@ -2357,7 +2427,7 @@
       __relay_internal__pv__PolarisSEOIsCrawlerrelayprovider: false,
       __relay_internal__pv__PolarisThreadsStyleCommentsEnabledrelayprovider: false,
       __relay_internal__pv__PolarisReelsRecoDebugOverlayEnabledrelayprovider: false,
-    }, "this profile's posts", tab);
+    }, "bu profilin gönderilerini", tab);
   }
 
   /* Opens a tab with the profile's posts, newest first (pinned posts first, as on the profile): a
@@ -2373,20 +2443,21 @@
     }
     const tab = openLoadingTab();
     if (!tab) return;
-    showAllPosts(tab, username).catch(error => reportInTab(tab, error, "Couldn't load the posts."));
+    showLoading(tab, true);
+    showAllPosts(tab, username).catch(error => reportInTab(tab, error, "Gönderiler yüklenemedi."));
   }
 
   async function showAllPosts(tab, username) {
     const base = await fileBase(username, null);
     if (tab.closed) return;
-    const { doc, main, status } = galleryPage(tab, username, base, "Posts");
+    const { doc, main, status } = galleryPage(tab, username, base, "Gönderiler");
 
     const filter = doc.createElement("label");
     filter.className = "filter";
     const onlyMulti = doc.createElement("input");
     onlyMulti.type = "checkbox";
     onlyMulti.addEventListener("change", () => main.classList.toggle("only-multi", onlyMulti.checked));
-    filter.append(onlyMulti, doc.createTextNode(" Only posts with several photos or videos"));
+    filter.append(onlyMulti, doc.createTextNode(" Yalnızca birden fazla fotoğraf veya video içeren gönderiler"));
     status.after(filter);
     const list = doc.createElement("div");
     list.className = "posts";
@@ -2407,14 +2478,14 @@
         await waitIn(tab, 300);
         if (tab.closed) return;
       }
-      end.textContent = "Loading more posts…";
+      end.textContent = "Daha fazla gönderi yükleniyor…";
       let connection;
       try {
         connection = await fetchPostsPage(username, after, tab);
       } catch (error) {
         end.textContent = "";
         if (!posts) throw error;
-        reportInTab(tab, new Error(posts + " posts loaded. " + error.message), "");
+        reportInTab(tab, new Error(posts + " gönderi yüklendi. " + error.message), "");
         return;
       }
       for (const { node } of connection.edges) {
@@ -2423,14 +2494,14 @@
         if (addPostCard(tab, list, node, base) > 1) multi++;
       }
       layoutPosts(list);
-      status.textContent = posts + (posts === 1 ? " post" : " posts") + " loaded, " + multi + " with several photos or videos." +
-        " Click a photo to open it; hover for download buttons.";
+      status.textContent = posts + " gönderi yüklendi, " + multi + " tanesinde birden fazla fotoğraf veya video var." +
+        " Fotoğrafı açmak için tıkla; indirme düğmeleri için üzerine gel.";
       after = connection.page_info?.end_cursor || null;
       if (!connection.page_info?.has_next_page || !after) break;
       end.textContent = "";
       await waitIn(tab, POSTS_PAUSE);
     }
-    end.textContent = posts ? "That's all the posts." : "This profile has no posts that can be shown.";
+    end.textContent = posts ? "Tüm gönderiler bu kadar." : "Bu profilde gösterilebilecek gönderi yok.";
   }
 
   /* A post's card: one line with its date, how many photos and videos it has, a link to it and
@@ -2449,14 +2520,14 @@
     if (caption) head.title = caption;
     const date = doc.createElement("span");
     date.className = "date";
-    date.textContent = taken ? taken.toLocaleDateString() : "Post";
-    if (taken) date.title = taken.toLocaleString();
+    date.textContent = taken ? taken.toLocaleDateString("tr-TR") : "Gönderi";
+    if (taken) date.title = taken.toLocaleString("tr-TR");
     head.append(date);
     if (items.length > 1) {
       const count = doc.createElement("span");
       count.className = "items-count";
       count.textContent = items.length;
-      count.title = items.length + " photos and videos";
+      count.title = items.length + " fotoğraf ve video";
       head.append(count);
     }
     const spacer = doc.createElement("span");
@@ -2467,8 +2538,8 @@
       link.href = "https://www.instagram.com/p/" + node.code + "/";
       link.target = "_blank";
       link.rel = "noopener";
-      link.title = "Open the post on Instagram";
-      link.textContent = "Post ↗";
+      link.title = "Gönderiyi Instagram'da aç";
+      link.textContent = "Gönderi ↗";
       head.append(link);
     }
     const grid = doc.createElement("div");
@@ -2485,11 +2556,11 @@
         (media.video ? (items.length > 1 ? " · " : "") + "Video" : "");
       const user = node.user || node.owner;
       const details = { owner: user?.username || "", name: user?.full_name || "", text: caption,
-        kind: (media.video ? "Video" : "Photo") + (items.length > 1 ? " " + (index + 1) + "/" + items.length : ""),
+        kind: (media.video ? "Video" : "Fotoğraf") + (items.length > 1 ? " " + (index + 1) + "/" + items.length : ""),
         link: node.code ? "https://www.instagram.com/p/" + node.code + "/" : "" };
       grid.append(mediaTile(tab, { ...media, taken, details }, name, label, { withCover: true }));
     });
-    addDownloadAll(tab, { head, grid }, items.length > 1 ? "Download all photos and videos of this post" : "Download", "tab small");
+    addDownloadAll(tab, { head, grid }, items.length > 1 ? "Bu gönderinin tüm fotoğraf ve videolarını indir" : "İndir", "tab small");
     return items.length;
   }
 
@@ -2592,17 +2663,35 @@
   const profileInfos = new Map();
   function profileInfo(username) {
     if (!profileInfos.has(username)) {
-      const answer = fetch("/api/v1/users/web_profile_info/?username=" + encodeURIComponent(username),
-        { credentials: "include", headers: { "X-IG-App-ID": APP_ID } })
-        .then(response => response.ok ? response.json() : null)
-        .then(data => data?.data?.user || null)
-        .catch(() => null);
+      const answer = readProfileInfo(username).catch(() => null);
       profileInfos.set(username, answer);
       answer.then(user => {
         if (!user) profileInfos.delete(username);
       });
     }
     return profileInfos.get(username);
+  }
+  async function readProfileInfo(username) {
+    const same = user => user?.username?.toLowerCase() === username.toLowerCase();
+    /* The ID in this page's own data may belong to the profile it was first opened on. */
+    const scripts = [...document.scripts].map(script => script.textContent || "").join("\n");
+    let user = null;
+    const here = scripts.match(/"profile_id":"(\d+)"/)?.[1];
+    if (here) user = (await fetchProfileById(here)).user;
+    if (!same(user)) {
+      const id = (await fetchProfilePage(username)).match(/"profile_id":"(\d+)"/)?.[1];
+      user = id && id !== here ? (await fetchProfileById(id)).user : null;
+    }
+    if (!same(user)) return null;
+    const count = value => typeof value === "number" ? { count: value } : undefined;
+    return {
+      ...user,
+      id: String(user.pk ?? user.id),
+      followed_by_viewer: !!user.friendship_status?.following,
+      edge_followed_by: count(user.follower_count),
+      edge_follow: count(user.following_count),
+      edge_owner_to_timeline_media: count(user.media_count),
+    };
   }
 
   /* Whether the profile's header shows a post count of 0 ("0 posts", "0 gönderi"): the first line
@@ -2654,7 +2743,7 @@
   /* A one-button bar, on the same frosted pill as the other floating bars: all highlights of the
      profile with that row of highlights (tray), where the circle can't be put in the row. */
   function buildProfileBarHost(tray) {
-    const button = ["ring", "All highlights in a new tab", () => openAllHighlights(tray)];
+    const button = ["ring", "Tüm öne çıkanları yeni sekmede aç", () => openAllHighlights(tray)];
     const host = makeHost(window, PILL_CSS, [["tab profile", [button]]]);
     isolateEvents(host);
     return host;
@@ -2680,14 +2769,14 @@
     style.textContent = ALL_HIGHLIGHTS_CSS;
     const button = document.createElement("button");
     button.type = "button";
-    button.title = "All highlights in a new tab";
+    button.title = "Tüm öne çıkanları yeni sekmede aç";
     button.setAttribute("aria-label", button.title);
     const circle = document.createElement("span");
     circle.className = "circle";
     circle.append(icon(document, "open"));
     const title = document.createElement("span");
     title.className = "title";
-    title.textContent = /^tr\b/i.test(document.documentElement.lang) ? "T\u00fcm\u00fc" : "All";
+    title.textContent = "Tümü";
     button.append(circle, title);
     button.addEventListener("click", event => {
       event.preventDefault();
@@ -2760,7 +2849,7 @@
   ].join("");
   function buildPostsButtonHost() {
     const host = makeHost(window, POSTS_BUTTON_CSS,
-      [["", [["arrow", "All posts in a new tab, with every photo of multi-photo posts", () => openAllPosts()]]]]);
+      [["", [["arrow", "Tüm gönderileri bütün fotoğraflarıyla yeni sekmede aç", () => openAllPosts()]]]]);
     isolateEvents(host);
     return host;
   }
@@ -2869,6 +2958,134 @@
     return null;
   }
 
+  /* ---------- Changes since the last record, on the profile ---------- */
+
+  /* The profile's last record in the follow tracker: the follower and following counts its page
+     showed then (or the lists' lengths when they weren't known), and the counts Instagram gave
+     when this page opened (now). Read again every 15 seconds and when a record is saved; null
+     without a record. done() is called when it changes. */
+  const followRecords = new Map();
+  function followRecord(username, done) {
+    const key = username.toLowerCase();
+    const cached = followRecords.get(key);
+    if (cached && Date.now() - cached.readAt < 15000) return cached.value;
+    const entry = { readAt: Date.now(), value: cached ? cached.value : null };
+    followRecords.set(key, entry);
+    readFollowRecord(username).then(value => {
+      const changed = JSON.stringify(value) !== JSON.stringify(entry.value);
+      entry.value = value;
+      if (changed) done();
+    }).catch(error => console.warn("[Instagram Downloader] couldn't read the last record", error));
+    return entry.value;
+  }
+  async function readFollowRecord(username) {
+    const user = profileInfos.has(username) ? await profileInfos.get(username) : null;
+    const profiles = await ftStore.getProfiles();
+    const profile = user ? profiles[String(user.id)]
+      : Object.values(profiles).find(item => item.username?.toLowerCase() === username.toLowerCase());
+    const summary = profile?.lastSummary;
+    if (!summary) return null;
+    let { reportedFollowers, reportedFollowing } = summary;
+    /* Summaries saved before these counts were kept there. */
+    if (reportedFollowers === undefined) {
+      const snap = await ftStore.getSnapshot(profile.id, summary.snapId);
+      reportedFollowers = snap?.reported?.followers;
+      reportedFollowing = snap?.reported?.following;
+    }
+    return {
+      at: summary.at,
+      followers: reportedFollowers ?? summary.followers,
+      following: reportedFollowing ?? summary.following,
+      now: { followers: user?.edge_followed_by?.count ?? null, following: user?.edge_follow?.count ?? null },
+    };
+  }
+
+  /* The follower and following counters in the profile's header: their links, or else the
+     smallest elements holding the number and the word, or else the 2nd and 3rd of three items. */
+  function followCounters() {
+    const username = profileOfPage();
+    const header = profileHeader();
+    if (!username || !header) return {};
+    const prefix = "/" + username.toLowerCase() + "/";
+    const shown = element => element.getBoundingClientRect().width > 0 && !element.closest(HOST_TAG);
+    const links = [...header.querySelectorAll("a[href]")].filter(shown);
+    const linkTo = kind => links.find(link => link.pathname?.toLowerCase().replace(/\/$/, "") === prefix + kind) || null;
+    let followers = linkTo("followers");
+    let following = linkTo("following");
+    if (!followers || !following) {
+      const counters = [...header.querySelectorAll('a, button, [role="button"], li, div, span')].filter(element => {
+        const text = textOf(element);
+        return text.length <= 42 && /\d/.test(text) && shown(element);
+      });
+      const smallest = test => {
+        const found = counters.filter(element => test(textOf(element)));
+        return found.find(element => !found.some(other => other !== element && element.contains(other))) || null;
+      };
+      followers = followers || smallest(text => FT_FOLLOWER_WORD.test(text) && !/\d.*\d\s+\p{L}.*\d/u.test(text));
+      following = following || smallest(text => FT_FOLLOWING_WORD.test(text) && !FT_FOLLOWER_WORD.test(text));
+    }
+    if (!followers || !following) {
+      const list = [...header.querySelectorAll("ul")].map(ul => [...ul.querySelectorAll("li")].filter(shown))
+        .find(items => items.length === 3 && items.every(item => /\d/.test(textOf(item))));
+      if (list) {
+        followers = followers || list[1];
+        following = following || list[2];
+      }
+    }
+    return { followers, following };
+  }
+  const textOf = element => (element.innerText || element.textContent || "").replace(/\s+/g, " ").trim();
+
+  /* The exact number a counter shows ("1.234 takipçi", or the full number Instagram keeps in a
+     title), or null for a shortened one ("12,5 B"). */
+  function exactCount(counter, word) {
+    const full = /^(\d{1,3}(?:[.,\s']\d{3})+|\d+)$/;
+    const number = text => Number(text.replace(/\D/g, ""));
+    const title = counter.querySelector("[title]")?.getAttribute("title")?.trim() || "";
+    if (full.test(title)) return number(title);
+    const match = textOf(counter).match(/^(\d{1,3}(?:[.,\s']\d{3})+|\d+)\s*(\p{L}.*)$/u);
+    return match && new RegExp("^(?:" + word.source + ")", "i").test(match[2]) ? number(match[1]) : null;
+  }
+
+  /* +3 or -2 after each counter whose number has changed since the last record. It goes into
+     Instagram's own element, so it moves with it. */
+  const countDeltas = { followers: null, following: null };
+  function showCountDelta(kind, counter, current, saved, at) {
+    const delta = counter && typeof current === "number" && typeof saved === "number" ? current - saved : 0;
+    if (!delta) {
+      countDeltas[kind]?.host.remove();
+      countDeltas[kind] = null;
+      return;
+    }
+    if (!countDeltas[kind]) {
+      const host = document.createElement(HOST_TAG);
+      host.style.cssText = "display:inline-block;margin-left:5px;vertical-align:baseline";
+      const root = host.attachShadow({ mode: "open" });
+      const label = document.createElement("span");
+      root.append(label);
+      countDeltas[kind] = { host, label };
+    }
+    const { host, label } = countDeltas[kind];
+    const number = value => value.toLocaleString("tr-TR");
+    const text = (delta > 0 ? "+" : "-") + number(Math.abs(delta));
+    const title = "Son kayda göre (" + ftFormatDateTime(at) + "): " + number(saved) + " → " + number(current);
+    if (label.textContent !== text || label.title !== title) {
+      label.textContent = text;
+      label.title = title;
+      label.style.cssText = "font:700 12px/1 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;white-space:nowrap;color:" + (delta > 0 ? "#1fa35b" : "#ed4956");
+    }
+    if (host.parentElement !== counter) counter.append(host);
+  }
+  function updateCountDeltas(username, done) {
+    const record = username ? followRecord(username, done) : null;
+    const counters = record ? followCounters() : {};
+    for (const [kind, word] of [["followers", FT_FOLLOWER_WORD], ["following", FT_FOLLOWING_WORD]]) {
+      const counter = counters[kind] || null;
+      const current = counter ? exactCount(counter, word) ?? record.now[kind] : null;
+      showCountDelta(kind, counter, current, record?.[kind], record?.at);
+    }
+  }
+
   /* ---------- Buttons next to Save ---------- */
 
   /* Save's label in common languages, saved or not; its unsaved icon is also recognised by shape,
@@ -2956,12 +3173,12 @@
   function buildActionHost(bar) {
     const withMedia = action => () => {
       const media = mainMediaOf(bar.container);
-      if (!media) throw new Error("Couldn't find this post's photo or video.");
+      if (!media) throw new Error("Bu gönderinin fotoğrafı veya videosu bulunamadı.");
       return action(media);
     };
     const host = makeHost(window, ACTION_CSS, [[bar.layout === "column" ? "column" : "row", [
-      ["open", "Open in new tab", withMedia(openMedia)],
-      ["download", "Download", withMedia(downloadMedia), {
+      ["open", "Yeni sekmede aç", withMedia(openMedia)],
+      ["download", "İndir", withMedia(downloadMedia), {
         key: () => mediaKey(mainMediaOf(bar.container)),
         story: () => mediaIsStory(mainMediaOf(bar.container)),
         details: () => {
@@ -3108,7 +3325,7 @@
     options.className = "carousel-options";
     const single = document.createElement("button");
     single.type = "button";
-    single.textContent = "Download this slide";
+    single.textContent = "Bu slaytı indir";
     const all = document.createElement("button");
     all.type = "button";
     options.append(single, all);
@@ -3137,7 +3354,7 @@
       openedCode = carousel.code;
       const count = carousel.post?.carousel_media_count || carousel.post?.carousel_media?.length;
       single.hidden = !withSingle;
-      if (!all.disabled) all.textContent = count > 1 ? "Download all (" + count + ")" : "Download all";
+      if (!all.disabled) all.textContent = count > 1 ? "Tümünü indir (" + count + ")" : "Tümünü indir";
       menu.hidden = false;
       menu.removeAttribute("data-below");
       menu.style.removeProperty("--menu-shift");
@@ -3191,11 +3408,11 @@
       }
       const label = all.textContent;
       all.disabled = true;
-      all.textContent = "Loading slides…";
+      all.textContent = "Slaytlar yükleniyor…";
       try {
-        await downloadCarousel(carousel, (attempted, total) => { all.textContent = "Downloading " + attempted + "/" + total + "…"; });
+        await downloadCarousel(carousel, (attempted, total) => { all.textContent = "İndiriliyor " + attempted + "/" + total + "…"; });
       } catch (error) {
-        toast(error.message || "Couldn't download this carousel.");
+        toast(error.message || "Bu gönderinin slaytları indirilemedi.");
       } finally {
         all.disabled = false;
         all.textContent = label;
@@ -3245,7 +3462,7 @@
     const owner = user?.username || location.pathname.match(/^\/stories\/(?!highlights\/)([^/]+)\//)?.[1] || profileOfPage() || "";
     const children = post?.carousel_media || [];
     const index = item ? children.findIndex(child => child.pk === item.pk) : -1;
-    const kind = (story ? "Story " : "") + (video ? (story ? "video" : "Video") : story ? "photo" : "Photo") +
+    const kind = (story ? (video ? "Hikâye videosu" : "Hikâye fotoğrafı") : video ? "Video" : "Fotoğraf") +
       (index >= 0 && children.length > 1 ? " " + (index + 1) + "/" + children.length : "");
     const smallest = item?.image_versions2?.candidates?.slice(-1)[0]?.url;
     return {
@@ -3260,12 +3477,12 @@
   function mediaButtons(media, kind) {
     const video = media.tagName === "VIDEO";
     return [
-      ["open", "Open in new tab", () => openMedia(media)],
+      ["open", "Yeni sekmede aç", () => openMedia(media)],
       /* The first frame only for story videos: on a story page, or a story elsewhere (messages). */
       ...(video && (kind.startsWith("story") || isStoryItem(findVideoItem(media), media))
-        ? [["frame", "Download first frame as a photo", () => downloadFirstFrame(media)]] : []),
-      ...(video && kind === "post" && isPreview(media) ? [["cover", "Download cover", () => downloadVideoCover(media)]] : []),
-      ["download", media.tagName === "VIDEO" ? "Download video" : "Download photo", () => downloadMedia(media), mediaDone(media)],
+        ? [["frame", "İlk kareyi fotoğraf olarak indir", () => downloadFirstFrame(media)]] : []),
+      ...(video && kind === "post" && isPreview(media) ? [["cover", "Kapağı indir", () => downloadVideoCover(media)]] : []),
+      ["download", media.tagName === "VIDEO" ? "Videoyu indir" : "Fotoğrafı indir", () => downloadMedia(media), mediaDone(media)],
     ];
   }
 
@@ -3275,18 +3492,18 @@
   function buildFloatingHost(media, kind, link) {
     const bars = kind === "avatar"
       ? [
-        ["avatar-left", [["open", "Open in new tab", () => openAvatar(media)]]],
-        ["avatar-right", [["download", "Download profile picture", () => downloadAvatar(media), {
+        ["avatar-left", [["open", "Yeni sekmede aç", () => openAvatar(media)]]],
+        ["avatar-right", [["download", "Profil fotoğrafını indir", () => downloadAvatar(media), {
           key: () => "u:" + (profileOfPage() || ""),
-          details: () => ({ owner: profileOfPage() || "", kind: "Profile picture",
+          details: () => ({ owner: profileOfPage() || "", kind: "Profil fotoğrafı",
             link: "https://www.instagram.com/" + (profileOfPage() || "") + "/", picture: media.currentSrc || media.src }),
         }]]],
       ]
       : kind === "reelTile"
         ? [["post", [
-          ["open", "Open in new tab", () => openReelTile(media)],
-          ["cover", "Download cover", () => downloadReelTileCover(media)],
-          ["download", "Download video", () => downloadReelTile(media), {
+          ["open", "Yeni sekmede aç", () => openReelTile(media)],
+          ["cover", "Kapağı indir", () => downloadReelTileCover(media)],
+          ["download", "Videoyu indir", () => downloadReelTile(media), {
             key: () => {
               const code = media.getAttribute("href")?.match(/\/reel\/([A-Za-z0-9_-]+)/)?.[1];
               return code ? "m:" + shortcodeToPk(code) : null;
@@ -3294,13 +3511,13 @@
             details: () => {
               const code = media.getAttribute("href")?.match(/\/reel\/([A-Za-z0-9_-]+)/)?.[1];
               const cover = media.querySelector("img");
-              return { owner: profileOfPage() || "", kind: "Reel", link: code ? "https://www.instagram.com/reel/" + code + "/" : "",
+              return { owner: profileOfPage() || "", kind: "Reels", link: code ? "https://www.instagram.com/reel/" + code + "/" : "",
                 picture: cover ? cover.currentSrc || cover.src : "" };
             },
           }],
         ]]]
         : kind === "highlight"
-        ? [["highlight", [["open", "Open cover in new tab (download it there)", () => openHighlightCover(link)]]]]
+        ? [["highlight", [["open", "Kapağı yeni sekmede aç (oradan indirilir)", () => openHighlightCover(link)]]]]
         : [[kind.startsWith("story") ? "story column" : "post", mediaButtons(media, kind)]];
     const host = makeHost(window, PILL_CSS, bars);
     isolateEvents(host);
@@ -3320,13 +3537,13 @@
         const isStory = !media.closest(REEL_TILE) && item.product_type !== "clips" &&
           (!!media.closest('a[href*="/stories/"]') || item.product_type === "story" || !!item.expiring_at);
         if (isStory) {
-          bar.insertBefore(makeButton(window, "frame", "Download first frame as a photo", () => downloadImageVideoFrame(media)), control);
+          bar.insertBefore(makeButton(window, "frame", "İlk kareyi fotoğraf olarak indir", () => downloadImageVideoFrame(media)), control);
         }
         if (source.cover && !isStory) {
-          bar.insertBefore(makeButton(window, "cover", "Download cover", () => downloadImageVideoCover(media)), control);
+          bar.insertBefore(makeButton(window, "cover", "Kapağı indir", () => downloadImageVideoCover(media)), control);
         }
-        download.title = "Download video";
-        download.setAttribute("aria-label", "Download video");
+        download.title = "Videoyu indir";
+        download.setAttribute("aria-label", "Videoyu indir");
       });
     }
     return host;
@@ -3855,6 +4072,8 @@
         }
       }
 
+      updateCountDeltas(onProfile ? profileOfPage() : null, soon);
+
       for (const [key, entry] of entries) {
         if (!key.isConnected || (entry.restore && !current.has(key))) {
           entry.host.closeCarouselMenu?.();
@@ -4009,6 +4228,14 @@
       addEventListener("resize", follow);
     }
 
+    /* A scan saved or deleted in the tracker's tab changes what the profile is compared with. */
+    const onRecords = ({ data }) => {
+      if (data?.type === "theme" || data?.type === "themeMode") return;
+      followRecords.clear();
+      soon();
+    };
+    ftChannel?.addEventListener("message", onRecords);
+
     safeScan();
     const timer = setInterval(() => {
       if (rowScrolling) return;
@@ -4020,6 +4247,8 @@
         clearInterval(timer);
         clearTimeout(pending);
         observer.disconnect();
+        ftChannel?.removeEventListener("message", onRecords);
+        updateCountDeltas(null, soon);
         removeEventListener("scroll", soon, true);
         removeEventListener("scroll", follow, true);
         removeEventListener("resize", follow);
@@ -4113,6 +4342,15 @@
 
   const PAGE_SIZE = 150;
 
+  /* Labels saved by earlier, English versions, in Turkish. */
+  const trKind = kind => String(kind || "")
+    .replace(/^Photo(?= \d|$)/, "Fotoğraf")
+    .replace(/^Story video$/, "Hikâye videosu")
+    .replace(/^Story photo$/, "Hikâye fotoğrafı")
+    .replace(/^Profile picture$/, "Profil fotoğrafı")
+    .replace(/^Highlight cover$/, "Öne çıkan kapağı")
+    .replace(/^Reel$/, "Reels");
+
   /* site: { title, accent, accentBg, groupOf(key, details), describeKey(key) → { kind, link, round, id },
      kindOf(kinds) }. */
   function openDownloads(site) {
@@ -4135,13 +4373,13 @@
       const lead = group.records.find(record => record.info) || group.records[0];
       const fallback = site.describeKey(lead.key);
       const info = lead.info || {};
-      const kinds = [...new Set(group.records.map(record => record.info?.kind || site.describeKey(record.key).kind))];
+      const kinds = [...new Set(group.records.map(record => trKind(record.info?.kind) || site.describeKey(record.key).kind))];
       const owner = info.owner ? (info.name && info.name.toLowerCase() !== info.owner.toLowerCase() ? info.owner + " (" + info.name + ")" : info.owner) : "";
       return {
         keys: group.keys,
         at: info.at || 0,
         owner,
-        text: info.text || "",
+        text: (info.text || "").replace(/^Highlight · /, "Öne çıkan · "),
         kind: site.kindOf ? site.kindOf(kinds) : kinds.join(", "),
         link: info.link || fallback.link || "",
         thumb: group.records.map(record => record.info?.thumb).find(Boolean) || "",
@@ -4168,11 +4406,11 @@
     count.className = "count";
     const search = document.createElement("input");
     search.type = "search";
-    search.placeholder = "Search by account, caption or kind";
+    search.placeholder = "Hesap, açıklama veya türe göre ara";
     const close = document.createElement("button");
     close.className = "close";
-    close.title = "Close (Esc)";
-    close.setAttribute("aria-label", "Close");
+    close.title = "Kapat (Esc)";
+    close.setAttribute("aria-label", "Kapat");
     close.append(panelIcon("close"));
     header.append(title, count, search, close);
     const list = document.createElement("div");
@@ -4190,19 +4428,19 @@
     };
     const render = () => {
       const found = matching();
-      count.textContent = found.length === lines.length ? lines.length + "" : found.length + " of " + lines.length;
+      count.textContent = found.length === lines.length ? lines.length + "" : found.length + " / " + lines.length;
       list.textContent = "";
       if (!found.length) {
         const empty = document.createElement("div");
         empty.className = "empty";
-        empty.textContent = lines.length ? "Nothing matches the search." : "Nothing has been downloaded yet.";
+        empty.textContent = lines.length ? "Aramayla eşleşen bir şey yok." : "Henüz bir şey indirilmedi.";
         list.append(empty);
         return;
       }
       let section = null;
       for (const line of found.slice(0, shown)) {
-        const name = line.at ? new Date(line.at).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" })
-          : "Earlier (no details were kept)";
+        const name = line.at ? new Date(line.at).toLocaleDateString("tr-TR", { year: "numeric", month: "long", day: "numeric" })
+          : "Daha önce (ayrıntıları saklanmamış)";
         if (name !== section) {
           section = name;
           const heading = document.createElement("div");
@@ -4215,7 +4453,7 @@
       if (found.length > shown) {
         const more = document.createElement("button");
         more.className = "more";
-        more.textContent = "Show " + Math.min(PAGE_SIZE, found.length - shown) + " more";
+        more.textContent = Math.min(PAGE_SIZE, found.length - shown) + " tane daha göster";
         more.addEventListener("click", () => {
           shown += PAGE_SIZE;
           render();
@@ -4252,8 +4490,8 @@
       const when = document.createElement("span");
       when.className = "when";
       if (line.at) {
-        when.textContent = new Date(line.at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-        when.title = new Date(line.at).toLocaleString();
+        when.textContent = new Date(line.at).toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" });
+        when.title = new Date(line.at).toLocaleString("tr-TR");
       }
       row.append(thumb, main, when);
       if (line.link) {
@@ -4261,12 +4499,12 @@
         link.href = line.link;
         link.target = "_blank";
         link.rel = "noopener";
-        link.textContent = "Open ↗";
+        link.textContent = "Aç ↗";
         row.append(link);
       }
       const remove = document.createElement("button");
       remove.className = "remove";
-      remove.title = "Forget this download (its button is no longer red; the file stays)";
+      remove.title = "Bu indirmeyi unut (düğmesi artık kırmızı olmaz; dosya silinmez)";
       remove.setAttribute("aria-label", remove.title);
       remove.append(panelIcon("remove"));
       remove.addEventListener("click", () => {
@@ -4274,7 +4512,7 @@
         lines.splice(lines.indexOf(line), 1);
         row.remove();
         const found = matching().length;
-        count.textContent = found === lines.length ? lines.length + "" : found + " of " + lines.length;
+        count.textContent = found === lines.length ? lines.length + "" : found + " / " + lines.length;
       });
       row.append(remove);
       return row;
@@ -4321,24 +4559,24 @@
 
   /* How Instagram's downloads are listed: the photos and videos of one post share a line. */
   const DOWNLOADS_SITE = {
-    title: "Instagram downloads",
+    title: "Instagram indirmeleri",
     accent: "#ff3040",
     accentBg: "rgba(255,48,64,.16)",
     groupOf: (key, details) => /\/p\//.test(details?.link || "") ? details.link : key,
     describeKey: key => {
       const [type, ...rest] = key.split(":");
       const id = rest.join(":");
-      if (type === "u") return { kind: "Profile picture", link: "https://www.instagram.com/" + id + "/", round: true, id: "@" + id };
-      if (type === "h") return { kind: "Highlight cover", link: "https://www.instagram.com/stories/highlights/" + id + "/", round: true, id };
-      if (type === "f") return { kind: "Photo", link: "", id: id.split("?")[0].slice(0, 40) };
+      if (type === "u") return { kind: "Profil fotoğrafı", link: "https://www.instagram.com/" + id + "/", round: true, id: "@" + id };
+      if (type === "h") return { kind: "Öne çıkan kapağı", link: "https://www.instagram.com/stories/highlights/" + id + "/", round: true, id };
+      if (type === "f") return { kind: "Fotoğraf", link: "", id: id.split("?")[0].slice(0, 40) };
       let code = "";
       try {
         code = pkToShortcode(id);
       } catch (ignored) {}
-      return { kind: "Photo or video", link: code ? "https://www.instagram.com/p/" + code + "/" : "", id: code || id };
+      return { kind: "Fotoğraf veya video", link: code ? "https://www.instagram.com/p/" + code + "/" : "", id: code || id };
     },
     /* Many photos of one post are counted. */
-    kindOf: kinds => kinds.length > 3 ? kinds.length + " photos and videos" : kinds.join(", "),
+    kindOf: kinds => kinds.length > 3 ? kinds.length + " fotoğraf ve video" : kinds.join(", "),
   };
 
   /* ---------- Follow tracker: analysis engine ---------- */
@@ -4714,8 +4952,8 @@
         warnings.push("Instagram " + label + " listesini bo\u015f d\u00f6nd\u00fcrd\u00fc (beklenen ~" + rep + ").");
         return false;
       }
-      if (typeof rep === "number" && rep > 30 && got < Math.floor(rep * 0.85)) {
-        warnings.push("Instagram " + label + " listesini k\u0131s\u0131tlam\u0131\u015f olabilir (" + got + " / ~" + rep + " al\u0131nd\u0131).");
+      if (typeof rep === "number" && rep > 30 && got < rep - Math.max(3, Math.ceil(rep * 0.05))) {
+        warnings.push("Instagram " + label + " listesini eksik verdi (" + got + " / ~" + rep + " al\u0131nd\u0131).");
         return false;
       }
       return true;
@@ -4761,6 +4999,8 @@
         history.push([timestamp, prev.u]);
         next.h = history.slice(-20);
       }
+      delete next.s;
+      delete next.sa;
       if (username) next.u = username;
       if (fullName || !prev) next.n = fullName;
       if (typeof isPrivate === "boolean") {
@@ -4890,6 +5130,8 @@
       at: latest.at,
       followers: diff.counts.currFollowers,
       following: diff.counts.currFollowing,
+      reportedFollowers: latest.reported?.followers ?? null,
+      reportedFollowing: latest.reported?.following ?? null,
       mutual: diff.counts.currMutual,
       notFollowingBack: diff.counts.currO,
       notFollowedBack: diff.counts.currI,
@@ -4947,6 +5189,17 @@
         users[id] = next;
       }
       await ftStore.saveUsers(profileId, users);
+      return users;
+    },
+
+    /* Whether an account that left the lists still exists: s is "gone" or "active", sa when it
+       was checked. Cleared once the account is seen in a list again (ftMergeUsers). */
+    async saveAccountStatus(profileId, id, status, at = Date.now()) {
+      const users = await ftStore.getUsers(profileId);
+      if (users[id]) {
+        users[id] = { ...users[id], s: status, sa: at };
+        await ftStore.saveUsers(profileId, users);
+      }
       return users;
     },
 
@@ -5187,6 +5440,10 @@
               if (typeof prev.f === "number") mergedUsers[uid].f = prev.f;
               else delete mergedUsers[uid].f;
             }
+            if ((prev.sa || 0) > (record.sa || 0)) {
+              mergedUsers[uid].s = prev.s;
+              mergedUsers[uid].sa = prev.sa;
+            }
           }
         }
         await ftStore.saveUsers(pid, mergedUsers);
@@ -5236,12 +5493,24 @@
   /* ---------- Follow tracker: Instagram API client ---------- */
 
   const FT_SPEED_MODES = {
-    fast: { key: "fast", label: "H\u0131zl\u0131", pageSize: 50, delayRange: [250, 450], breatherEvery: 15, breatherRange: [2000, 3500], estSecPerPage: 0.7 },
-    balanced: { key: "balanced", label: "Dengeli", pageSize: 50, delayRange: [700, 1100], breatherEvery: 15, breatherRange: [5000, 8000], estSecPerPage: 1.4 },
-    safe: { key: "safe", label: "G\u00fcvenli", pageSize: 50, delayRange: [1400, 2200], breatherEvery: 15, breatherRange: [8000, 14000], estSecPerPage: 2.5 },
+    fast: { key: "fast", label: "H\u0131zl\u0131", pageSize: 200, delayRange: [250, 450], breatherEvery: 15, breatherRange: [2000, 3500], estSecPerPage: 1.7 },
+    balanced: { key: "balanced", label: "Dengeli", pageSize: 200, delayRange: [700, 1100], breatherEvery: 15, breatherRange: [5000, 8000], estSecPerPage: 2.5 },
+    safe: { key: "safe", label: "G\u00fcvenli", pageSize: 200, delayRange: [1400, 2200], breatherEvery: 15, breatherRange: [8000, 14000], estSecPerPage: 3.7 },
   };
   const FT_SPEED_KEY = "instagramDownloader.ftSpeed";
-  const FT_PAGE_SIZE = 50;
+  /* Instagram gives up to 200 followed accounts per page (more is refused), but never more than
+     about 25 followers. */
+  const FT_PAGE_SIZE = 200;
+  const FT_FOLLOWERS_PER_PAGE = 25;
+  /* Instagram orders the lists anew for every page, so in one reading some accounts come twice and
+     as many are skipped: up to a quarter on other people's profiles. A list with repeats is read
+     again, and the readings are put together, until it is whole. Measured: 1 reading 74-90 %,
+     3 readings 97-99 %, 5 or 6 readings all. No new reading starts past the page budget, which keeps
+     very large accounts from taking hours. */
+  const FT_MAX_READINGS = 7;
+  const FT_READING_PAGE_BUDGET = 400;
+  /* Accounts that seem to have left since the last record, looked up one by one per list. */
+  const FT_RECHECK_MAX = 60;
   const FT_PAGE_SAFETY_LIMIT = 2000;
   const FT_BACKOFF_MS = [15000, 30000, 60000];
   const FT_LARGE_ACCOUNT_THRESHOLD = 4000;
@@ -5249,6 +5518,8 @@
   const FT_VERIFY_MAX_PER_SIDE = 1500;
   const FT_INDIVIDUAL_VERIFY_MAX = 60;
   const FT_QUERY_VERIFY_MAX = 30;
+  /* The same when the list searched in is known to be short, so that some of them must be in it. */
+  const FT_QUERY_VERIFY_SHORT_MAX = 100;
   const FT_ASBD_ID = "359341";
   const FT_WWW_CLAIM_SESSION_KEY = "www-claim-v2";
   const FT_WWW_CLAIM_LOCAL_KEY = "instagramDownloader.igWwwClaim";
@@ -5315,7 +5586,7 @@
   }
 
   function ftSyncWwwClaim() {
-    if (typeof location !== "undefined" && location.pathname === "/robots.txt") return;
+    if (onGalleryPath()) return;
     try {
       const claim = typeof sessionStorage !== "undefined" ? sessionStorage.getItem(FT_WWW_CLAIM_SESSION_KEY) : null;
       if (claim) {
@@ -5564,7 +5835,7 @@
   }
 
   function ftSyncInstagramTheme() {
-    if (typeof location !== "undefined" && location.pathname === "/robots.txt") return null;
+    if (onGalleryPath()) return null;
     const theme = ftDetectInstagramTheme();
     try {
       const prev = localStorage.getItem(FT_IG_THEME_KEY);
@@ -5577,7 +5848,7 @@
   }
 
   function ftWatchInstagramTheme() {
-    if (typeof location !== "undefined" && location.pathname === "/robots.txt") return () => {};
+    if (onGalleryPath()) return () => {};
     ftSyncInstagramTheme();
     ftSyncWwwClaim();
     ftViewerId();
@@ -5699,8 +5970,10 @@
     }
   }
 
+  /* Instagram answers 200 for an account that isn't there, with its error page. */
+  const ftIsErrorPage = html => /PolarisErrorRoot\.react/.test(html) && !/"profile_id"\s*:|PolarisProfileRoot\.react/.test(html);
   function ftExtractProfileIdFromHtml(html, username) {
-    if (!html) return null;
+    if (!html || ftIsErrorPage(html)) return null;
     const direct = html.match(/"profile_id"\s*:\s*"(\d+)"/)?.[1] ||
       html.match(/"page_id"\s*:\s*"profilePage_(\d+)"/)?.[1] ||
       html.match(/profilePage_(\d+)/)?.[1] ||
@@ -5798,6 +6071,9 @@
   }
 
   async function ftFetchUserInfoById(userId, fallbackUsername, fallbackFullName, viewerId) {
+    const answer = await fetchProfileById(userId);
+    if (answer.user) return ftBuildMetaFromUserInfo(answer.user, fallbackUsername, fallbackFullName, viewerId);
+    if (answer.missing) return null;
     const headers = ftApiHeaders();
     const response = await fetch("/api/v1/users/" + encodeURIComponent(userId) + "/info/", {
       credentials: "same-origin",
@@ -5962,7 +6238,30 @@
     if (authFailures > 0) {
       throw new Error("Instagram oturumu do\u011frulanamad\u0131. Giri\u015f yapt\u0131\u011f\u0131ndan emin olup sayfay\u0131 yenile.");
     }
-    throw new Error("Profil bulunamad\u0131 (@" + clean + "). (" + diag.join(", ") + ")");
+    throw new Error("Profil bulunamad\u0131 (@" + clean + "). Hesap dondurulmuş, silinmiş, adını değiştirmiş veya seni engellemiş olabilir. (" + diag.join(", ") + ")");
+  }
+
+  /* How far a scan is as a whole, 0-99: the two lists share the first 90 % by their sizes and the
+     verification steps the rest. Without a scan (context), the share of the one job shown. */
+  const FT_VERIFY_SPANS = [[90, 94], [94, 97], [97, 99]];
+  function ftScanPercent(info, context) {
+    const share = info.expected > 0 ? Math.min(1, (info.fetched || 0) / info.expected) : 0;
+    if (info.phase === "meta") return 0;
+    if (!context?.meta) return Math.min(99, Math.round(share * 100));
+    if (info.phase === "verify") {
+      const [from, to] = FT_VERIFY_SPANS[info.step || 0];
+      return Math.round(from + (to - from) * share);
+    }
+    let total = 0;
+    let done = 0;
+    for (const [list, reported] of [[context.followers, context.meta.reportedFollowers], [context.following, context.meta.reportedFollowing]]) {
+      const size = list.usersMap.size;
+      const known = typeof reported === "number";
+      const weight = Math.max(1, known ? reported : 200);
+      total += weight;
+      done += weight * (list.done ? 1 : known ? Math.min(0.98, size / weight) : size / (size + 200));
+    }
+    return Math.round(90 * done / total);
   }
 
   function ftCreateScanController(tab, onProgress, options = {}) {
@@ -5971,7 +6270,7 @@
     let resumeResolvers = [];
     const notify = info => {
       try {
-        onProgress?.(info);
+        onProgress?.({ ...info, percent: ftScanPercent(info, controller.scanContext) });
       } catch (ignored) {}
     };
     const waitTick = ms => options.fast ? Promise.resolve() : waitIn(tab, ms);
@@ -5988,6 +6287,7 @@
       breathersTaken: 0,
       startCookieUid: ftReadCookie("ds_user_id"),
       notify,
+      scanContext: null,
       assertSameAccount() {
         if (!controller.startCookieUid) return;
         const current = ftReadCookie("ds_user_id");
@@ -6060,6 +6360,8 @@
   const FT_LARGE_FOLLOWERS = 5000;
   const FT_COUNT_MAX_AGE = 30 * 24 * 60 * 60 * 1000;
   const FT_COUNT_SAVE_EVERY = 20;
+  /* At most this many accounts that left are checked by themselves after a scan; the rest on a click. */
+  const FT_AUTO_STATUS_CHECKS = 40;
   const FT_COUNT_DELAYS = { fast: [900, 1500], balanced: [1800, 2800], safe: [3000, 4500] };
 
   const ftNeedsFollowerCount = (record, now = Date.now()) => !!record && !(now - (record.fa || 0) < FT_COUNT_MAX_AGE);
@@ -6074,6 +6376,10 @@
   /* One account's follower count: { count }, { missing: true } (no such account any more),
      { unreadable: true } (an answer without a count) or { errorKind }. */
   async function ftFetchFollowerCount(id, username) {
+    const answer = await fetchProfileById(id);
+    if (answer.user) return typeof answer.user.follower_count === "number" ? { count: answer.user.follower_count } : { unreadable: true };
+    if (answer.missing) return await profileQueryWorks() ? { missing: true } : { errorKind: "server" };
+    if (["rate_limit", "server"].includes(answer.errorKind)) return { errorKind: answer.errorKind };
     const urls = ["/api/v1/users/" + encodeURIComponent(id) + "/info/"];
     if (username) urls.push("/api/v1/users/web_profile_info/?username=" + encodeURIComponent(username));
     for (const url of urls) {
@@ -6081,7 +6387,7 @@
       if (!response) return { errorKind: "server" };
       const parsed = await ftParseApiResponse(response);
       if (["auth", "rate_limit", "server"].includes(parsed.errorKind)) return { errorKind: parsed.errorKind };
-      if (parsed.status === 404) return { missing: true };
+      if (parsed.status === 404 && !parsed.notJson) return { missing: true };
       if (!parsed.ok) continue;
       const user = parsed.data?.user || parsed.data?.data?.user;
       /* A username may belong to someone else by now; the ID is what was asked for. */
@@ -6149,6 +6455,60 @@
       await flush();
     }
     return { done, unreadable };
+  }
+
+  function ftListEntry(user) {
+    const { ids } = ftExtractUserIdentities(user);
+    return ids[0] ? {
+      pk: ids[0],
+      allIds: ids,
+      username: user.username || "",
+      full_name: user.full_name || "",
+      is_private: !!user.is_private,
+      is_verified: !!user.is_verified,
+      profile_pic_url: user.profile_pic_url || "",
+    } : null;
+  }
+
+  /* Whether a finished reading of a list skipped accounts. The rows it gave, repeats included, say
+     how many accounts the list holds; the profile's number can be higher, as it counts accounts
+     that aren't shown. A further reading that finds nobody new ends it. */
+  function ftNeedsAnotherReading(listState, expected) {
+    const target = typeof expected === "number" ? Math.min(expected, listState.readingRows || 0) : listState.readingRows || 0;
+    const reading = listState.reading || 1;
+    return !listState.cutOff && listState.usersMap.size < target && reading < FT_MAX_READINGS &&
+      (reading === 1 || listState.readingNew > 0) && listState.page + (listState.readingPages || 0) <= FT_READING_PAGE_BUDGET;
+  }
+
+  /* Accounts in the profile's last record that a scan didn't find may only have been skipped:
+     each is searched for in the list by name before it counts as gone. */
+  async function ftRecheckLost(meta, followersMap, followingMap, controller) {
+    const result = { asked: 0, found: 0 };
+    const profile = (await ftStore.getProfiles())[meta.id];
+    const last = profile?.lastSummary ? await ftStore.getSnapshot(meta.id, profile.lastSummary.snapId) : null;
+    if (!last) return result;
+    const users = await ftStore.getUsers(meta.id);
+    const lost = [["followers", followersMap], ["following", followingMap]].flatMap(([kind, map]) =>
+      (last[kind] || []).filter(id => !map.has(id) && users[id]?.u).slice(0, FT_RECHECK_MAX).map(id => ({ kind, map, id, username: users[id].u })));
+    for (const [index, { kind, map, id, username }] of lost.entries()) {
+      const progress = { phase: "verify", step: 2, fetched: index, expected: lost.length, page: index + 1 };
+      controller.assertSameAccount?.();
+      await controller.waitIfPaused(progress);
+      controller.notify({ ...progress, message: "Listeden \u00e7\u0131km\u0131\u015f g\u00f6r\u00fcnenler do\u011frulan\u0131yor: " + (index + 1) + " / " + lost.length });
+      const response = await fetch("/api/v1/friendships/" + encodeURIComponent(meta.id) + "/" + kind +
+        "/?count=12&query=" + encodeURIComponent(username) + "&search_surface=follow_list_page",
+        { credentials: "same-origin", headers: ftApiHeaders() }).catch(() => null);
+      const parsed = response ? await ftParseApiResponse(response) : null;
+      if (!parsed || parsed.errorKind === "rate_limit" || parsed.errorKind === "auth") break;
+      result.asked++;
+      const user = (parsed.data?.users || []).find(item => ftExtractUserIdentities(item).ids.includes(id));
+      if (user) {
+        map.set(id, { ...ftListEntry(user), pk: id });
+        result.found++;
+      }
+      await controller.sleep(250, progress);
+    }
+    return result;
   }
 
   async function ftFetchFriendshipList(userId, kind, expected, controller, state) {
@@ -6235,20 +6595,15 @@
 
       listState.page++;
       controller.requestCount = (controller.requestCount || 0) + 1;
+      const knownBefore = listState.usersMap.size;
+      listState.readingPages = (listState.readingPages || 0) + 1;
       for (const user of data.users) {
-        const { ids } = ftExtractUserIdentities(user);
-        const id = ids[0] || "";
-        if (!id) continue;
-        listState.usersMap.set(id, {
-          pk: id,
-          allIds: ids,
-          username: user.username || "",
-          full_name: user.full_name || "",
-          is_private: !!user.is_private,
-          is_verified: !!user.is_verified,
-          profile_pic_url: user.profile_pic_url || "",
-        });
+        const entry = ftListEntry(user);
+        if (!entry) continue;
+        listState.readingRows = (listState.readingRows || 0) + 1;
+        listState.usersMap.set(entry.pk, entry);
       }
+      listState.readingNew = (listState.readingNew || 0) + listState.usersMap.size - knownBefore;
 
       if (data.users.length === 0) listState.emptyPages++;
       else listState.emptyPages = 0;
@@ -6259,14 +6614,26 @@
         listState.nextMaxId = null;
         listState.done = true;
       } else if (!nextCursor || data.has_more === false || listState.emptyPages >= 2 || listState.seenCursors.has(nextCursor)) {
+        /* A page address seen before, or empty pages while more are promised: the list was cut off. */
+        listState.cutOff = !!nextCursor && data.has_more !== false;
         listState.nextMaxId = null;
-        listState.done = true;
+        if (ftNeedsAnotherReading(listState, expected)) {
+          listState.reading = (listState.reading || 1) + 1;
+          listState.readingPages = listState.readingRows = listState.readingNew = listState.emptyPages = 0;
+          listState.seenCursors = new Set();
+          const pageCtx = { phase: kind, fetched: listState.usersMap.size, expected, page: listState.page };
+          controller.notify({ ...pageCtx, message: label + ": Instagram'\u0131n atlad\u0131\u011f\u0131 hesaplar aran\u0131yor (" + listState.reading + ". tur)..." });
+          await controller.sleep(controller.delayRange[1], pageCtx);
+        } else {
+          listState.done = true;
+        }
       } else {
         listState.seenCursors.add(nextCursor);
         listState.nextMaxId = nextCursor;
         const pageCtx = { phase: kind, fetched: listState.usersMap.size, expected, page: listState.page };
         const [minDelay, maxDelay] = controller.delayRange;
         const jitter = minDelay + Math.floor(Math.random() * Math.max(1, maxDelay - minDelay));
+        controller.notify({ ...pageCtx, message: label + " al\u0131nd\u0131: " + pageCtx.fetched + (typeof expected === "number" ? " / ~" + expected : "") });
         await controller.sleep(jitter, pageCtx);
         if (controller.breatherEvery > 0 && controller.requestCount % controller.breatherEvery === 0) {
           const [bMin, bMax] = controller.breatherRange || [2000, 3500];
@@ -6364,7 +6731,7 @@
         for (let i = 0; i < showQueue.length; i++) {
           controller.assertSameAccount?.();
           const id = showQueue[i];
-          const progressBase = { phase: "verify", fetched: i, expected: showQueue.length, page: i + 1 };
+          const progressBase = { phase: "verify", step: 1, fetched: i, expected: showQueue.length, page: i + 1 };
           await controller.waitIfPaused(progressBase);
           controller.notify({
             ...progressBase,
@@ -6395,7 +6762,7 @@
             }
           }
           if (i + 1 < showQueue.length) {
-            await controller.sleep(150, { phase: "verify", fetched: i + 1, expected: showQueue.length, page: i + 1 });
+            await controller.sleep(150, { phase: "verify", step: 1, fetched: i + 1, expected: showQueue.length, page: i + 1 });
           }
         }
         if (usedShow) info.methods.push("show");
@@ -6412,7 +6779,7 @@
         const id = ids[i];
         const user = sourceMap.get(id);
         if (!user?.username) continue;
-        const progressBase = { phase: "verify", fetched: i, expected: ids.length, page: i + 1 };
+        const progressBase = { phase: "verify", step: 2, fetched: i, expected: ids.length, page: i + 1 };
         await controller.waitIfPaused(progressBase);
         controller.notify({
           ...progressBase,
@@ -6437,20 +6804,21 @@
           info.fixed++;
         }
         if (i + 1 < ids.length) {
-          await controller.sleep(180, { phase: "verify", fetched: i + 1, expected: ids.length, page: i + 1 });
+          await controller.sleep(180, { phase: "verify", step: 2, fetched: i + 1, expected: ids.length, page: i + 1 });
         }
       }
       return usedQuery;
     };
 
+    const queryMax = (reported, map) => typeof reported === "number" && map.size < reported ? FT_QUERY_VERIFY_SHORT_MAX : FT_QUERY_VERIFY_MAX;
     const unverifiedOnlyFollowers = getOnlyFollowers().filter(id => !verifiedFollowing.has(id));
-    if (unverifiedOnlyFollowers.length > 0 && unverifiedOnlyFollowers.length <= FT_QUERY_VERIFY_MAX) {
+    if (unverifiedOnlyFollowers.length > 0 && unverifiedOnlyFollowers.length <= queryMax(meta.reportedFollowing, followingMap)) {
       if (await querySide(unverifiedOnlyFollowers, followersMap, followingMap, "following")) {
         info.methods.push("query:following");
       }
     }
     const unverifiedOnlyFollowing = getOnlyFollowing().filter(id => !verifiedFollowedBy.has(id));
-    if (unverifiedOnlyFollowing.length > 0 && unverifiedOnlyFollowing.length <= FT_QUERY_VERIFY_MAX) {
+    if (unverifiedOnlyFollowing.length > 0 && unverifiedOnlyFollowing.length <= queryMax(meta.reportedFollowers, followersMap)) {
       if (await querySide(unverifiedOnlyFollowing, followingMap, followersMap, "followers")) {
         info.methods.push("query:followers");
       }
@@ -6467,6 +6835,7 @@
       followers: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), emptyPages: 0, pageLimitHit: false, done: false },
       following: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), emptyPages: 0, pageLimitHit: false, done: false },
     };
+    controller.scanContext = ctx;
     try {
       controller.assertSameAccount?.();
       if (!ctx.meta) {
@@ -6488,6 +6857,7 @@
       let verifyInfo = { ran: false, fixed: 0, methods: [], showManyStatus: null };
       if (!controller.cancelled) {
         verifyInfo = await ftVerifyFriendships(ctx.meta, ctx.followers.usersMap, ctx.following.usersMap, controller);
+        verifyInfo.recheck = await ftRecheckLost(ctx.meta, ctx.followers.usersMap, ctx.following.usersMap, controller);
       }
       const followersUsers = [...ctx.followers.usersMap.values()];
       const followingUsers = [...ctx.following.usersMap.values()];
@@ -6498,6 +6868,7 @@
         following: followingUsers.length,
         reportedFollowers: ctx.meta.reportedFollowers,
         reportedFollowing: ctx.meta.reportedFollowing,
+        readings: { followers: ctx.followers.reading || 1, following: ctx.following.reading || 1 },
         identityMerges,
         verify: verifyInfo,
       });
@@ -6508,6 +6879,15 @@
         hitLimit,
         hitLimit ? "Sayfa g\u00fcvenlik s\u0131n\u0131r\u0131na (" + FT_PAGE_SAFETY_LIMIT + ") ula\u015f\u0131ld\u0131." : null
       );
+      for (const [side, label, reported, got] of [
+        ["followers", "takipçi", ctx.meta.reportedFollowers, followersUsers.length],
+        ["following", "takip edilen", ctx.meta.reportedFollowing, followingUsers.length],
+      ]) {
+        if (!ctx[side].cutOff || !quality[side] || (typeof reported === "number" && got >= reported)) continue;
+        quality[side] = false;
+        quality.allComplete = false;
+        quality.warnings.push("Instagram " + label + " listesini yarıda kesti (" + got + " hesap alındı).");
+      }
       const sessionPics = new Map();
       for (const user of [...followersUsers, ...followingUsers]) {
         if (user.profile_pic_url) sessionPics.set(user.pk, user.profile_pic_url);
@@ -6518,7 +6898,7 @@
         followingUsers,
         quality,
         sessionPics,
-        verifiedFixes: verifyInfo.fixed + identityMerges,
+        verifiedFixes: verifyInfo.fixed + (verifyInfo.recheck?.found || 0) + identityMerges,
         verifyInfo,
       };
     } catch (error) {
@@ -6579,7 +6959,7 @@
       }
       if (pageRes?.ok) {
         const html = await pageRes.text().catch(() => "");
-        if (/"HttpErrorPage"|page isn(?:'|\\u2019|\u2019)t available|sayfa kullan\u0131lam\u0131yor/i.test(html)) {
+        if (ftIsErrorPage(html) || /"HttpErrorPage"|page isn(?:'|&#x2019;|&#0?39;|\\u2019|\u2019)t available|sayfa kullan\u0131lam\u0131yor/i.test(html)) {
           return {
             status: "missing",
             label: "Hesap bulunamad\u0131",
@@ -6614,7 +6994,9 @@
           };
         }
       }
-      if (response.status === 404 || pageRes?.status === 404 || pageRes?.ok) {
+      /* Only when Instagram really answered: a refused request, or an address Instagram has
+         retired (404 with an HTML page), says nothing about the account. */
+      if (pageRes?.status === 404 || (response.status === 404 && !parsed.notJson)) {
         return {
           status: "missing",
           label: "Hesap bulunamad\u0131",
@@ -6625,6 +7007,43 @@
     } catch (error) {
       return { status: "error", label: "Ba\u011flant\u0131 hatas\u0131", detail: "Instagram'a ula\u015f\u0131lamad\u0131." };
     }
+  }
+
+  /* Checks an account by its ID, which stays the same when it is renamed. "gone" means Instagram
+     finds no account for the ID (while it does find the viewer's own) and the username's page is
+     its error page or belongs to someone else. Instagram doesn't say whether such an account was
+     deactivated or deleted, and one that blocked the viewer may look the same. */
+  async function ftCheckAccountById(id, username, isOwnProfile = false) {
+    const answer = await fetchProfileById(id);
+    if (answer.errorKind === "rate_limit") return { status: "rate_limited", label: "Hız sınırı", detail: "Biraz sonra tekrar dene." };
+    if (answer.user) {
+      const user = answer.user;
+      const renamed = username && user.username && user.username.toLowerCase() !== username.toLowerCase();
+      return {
+        status: "active",
+        label: renamed ? "Hesap aktif (yeni adı @" + user.username + ")" : "Hesap aktif",
+        detail: renamed ? "Hesap hâlâ açık, kullanıcı adını değiştirmiş." : "Hesap hâlâ açık (" + (user.is_private ? "gizli hesap" : "açık hesap") + ").",
+      };
+    }
+    if (!answer.missing) {
+      const byName = await ftCheckAccountStatus(username, isOwnProfile);
+      return byName.status === "active" && byName.user?.id !== String(id)
+        ? { status: "error", label: "Kontrol edilemedi", detail: "Kullanıcı adı artık başka bir hesaba ait." } : byName;
+    }
+    const unsure = { status: "error", label: "Kontrol edilemedi", detail: "Instagram anlaşılır bir yanıt vermedi. Daha sonra tekrar dene." };
+    if (!(await profileQueryWorks())) return unsure;
+    const page = await fetch("/" + encodeURIComponent(username) + "/", { credentials: "same-origin", headers: { Accept: "text/html" } }).catch(() => null);
+    if (page?.status === 429) return { status: "rate_limited", label: "Hız sınırı", detail: "Biraz sonra tekrar dene." };
+    const html = page?.ok ? await page.text().catch(() => "") : "";
+    const owner = html.match(/"profile_id"\s*:\s*"(\d+)"/)?.[1];
+    if (page?.status === 404 || ftIsErrorPage(html) || (owner && owner !== String(id))) {
+      return {
+        status: "gone",
+        label: "Hesap kapalı",
+        detail: "Instagram bu hesabı artık göstermiyor: dondurulmuş veya silinmiş. Seni engellediyse de böyle görünebilir.",
+      };
+    }
+    return unsure;
   }
 
   /* ---------- Follow tracker: UI ---------- */
@@ -6665,6 +7084,8 @@
     "--ft-btn-danger-text:#b91c1c;--ft-btn-danger-bg:rgba(220,38,38,.07);--ft-btn-danger-hover:rgba(220,38,38,.14);--ft-btn-danger-border:rgba(220,38,38,.28);",
     "}",
     "*{box-sizing:border-box}",
+    /* Our pages have no doctype, where browsers give forms a margin and tables their own text. */
+    "form{margin:0}table{font:inherit;color:inherit}",
     "body{margin:0;background:var(--ft-bg);color:var(--ft-text);font:14px/1.45 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}",
     "a{color:var(--ft-link);text-decoration:none}",
     "a:hover{text-decoration:underline}",
@@ -6798,7 +7219,7 @@
         day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
       });
     } catch (ignored) {
-      return new Date(ts).toLocaleString();
+      return new Date(ts).toLocaleString("tr-TR");
     }
   }
 
@@ -6807,7 +7228,7 @@
     try {
       return new Date(ts).toLocaleDateString("tr-TR", { day: "2-digit", month: "short", year: "numeric" });
     } catch (ignored) {
-      return new Date(ts).toLocaleDateString();
+      return new Date(ts).toLocaleDateString("tr-TR");
     }
   }
 
@@ -7003,10 +7424,10 @@
     probeBtn.addEventListener("click", async () => {
       probeBtn.disabled = true;
       probeBtn.textContent = "Kontrol ediliyor...";
-      const res = await ftCheckAccountStatus(uname, isOwnProfile);
+      const res = await ftCheckAccountById(userId, uname, isOwnProfile);
       probeBtn.disabled = false;
       probeBtn.textContent = "Tekrar kontrol et";
-      probeOut.className = "ft-check-res " + (res.status === "active" ? "active" : res.status === "missing" ? "missing" : "error");
+      probeOut.className = "ft-check-res " + (res.status === "active" ? "active" : res.status === "missing" || res.status === "gone" ? "missing" : "error");
       probeOut.textContent = res.label + " \u2014 " + res.detail;
     });
     probeRow.append(probeBtn, probeOut);
@@ -7078,7 +7499,7 @@
   /* Navigates inside the same Follow Tracker tab (updating hash in userscript mode so browser
      Back/Forward works naturally). */
   function ftNavigateInTab(tab, ref) {
-    if (AUTO_START && tab === window && location.pathname === "/robots.txt") {
+    if (AUTO_START && tab === window && onGalleryPath()) {
       const targetHash = "#instagram-downloader/follows" + (ref ? "/" + ref : "");
       if (location.hash !== targetHash) location.hash = targetHash;
       else showFollowTracker(tab, ref);
@@ -7345,6 +7766,7 @@
       shownLimit: FT_PAGE_LIMIT,
       scanning: false,
       scanTitle: "",
+      percent: 0,
       controller: null,
       scanProgress: null,
       resumeContext: null,
@@ -7448,9 +7870,11 @@
       state.lastError = null;
       state.scanning = true;
       state.scanTitle = "Tarama devam ediyor...";
+      state.percent = 0;
       state.scanProgress = { phase: "meta", fetched: 0, expected: null, page: 0, message: "Profil bilgisi al\u0131n\u0131yor..." };
       render();
 
+      let checkLost = false;
       let resumeCtx = useResume ? state.resumeContext : null;
       try {
         if (!resumeCtx && !skipLargeWarn) {
@@ -7463,7 +7887,12 @@
           if (totalExpected >= FT_LARGE_ACCOUNT_THRESHOLD) {
             state.scanning = false;
             state.scanProgress = null;
-            const estPages = Math.ceil(totalExpected / speedCfg.pageSize);
+            /* Other people's lists need about five more readings, within the page budget. */
+            const estimate = (reported, perPage) => {
+              const pages = Math.ceil((reported || 0) / perPage);
+              return meta.isOwn ? pages : Math.max(pages, Math.min(pages * 6, FT_READING_PAGE_BUDGET));
+            };
+            const estPages = estimate(meta.reportedFollowers, FT_FOLLOWERS_PER_PAGE) + estimate(meta.reportedFollowing, FT_PAGE_SIZE);
             state.pendingLargeConfirm = {
               meta,
               totalExpected,
@@ -7511,6 +7940,8 @@
         state.shownLimit = FT_PAGE_LIMIT;
         doc.title = "@" + state.username + " \u00b7 Takip Takibi";
         const fixNote = result.verifiedFixes ? ", " + result.verifiedFixes + " eksik ili\u015fki do\u011fruland\u0131" : "";
+        /* After an incomplete scan many accounts only seem to have left. */
+        checkLost = result.quality.allComplete;
         ftShowToast(doc, "Tarama tamamland\u0131 ve kaydedildi (" + result.followersUsers.length + " takip\u00e7i, " + result.followingUsers.length + " takip" + fixNote + ").");
       } catch (error) {
         if (error.resumeContext) state.resumeContext = error.resumeContext;
@@ -7522,6 +7953,56 @@
         state.scanProgress = null;
         render();
       }
+      if (checkLost) await runStatusChecks(FT_AUTO_STATUS_CHECKS);
+    };
+
+    /* Accounts that left both lists between the two records shown and haven't been checked yet. */
+    const uncheckedLost = ({ diff }) => !diff || diff.isBaseline ? []
+      : diff.transitions.filter(tr => tr.to === "N" && !state.users[tr.id]?.s).map(tr => tr.id);
+    const closedLost = diff => diff.transitions.filter(tr => tr.to === "N" && state.users[tr.id]?.s === "gone");
+
+    /* Looks up whether the accounts that left were deactivated or deleted. */
+    const runStatusChecks = async (limit = Infinity) => {
+      if (state.scanning || state.disposed || !state.profile) return;
+      const ids = uncheckedLost(getSelection()).slice(0, limit);
+      if (!ids.length) return;
+      const profileId = state.profile.id;
+      state.scanning = true;
+      state.scanTitle = "Listeden çıkan hesaplar kontrol ediliyor...";
+      state.percent = 0;
+      state.scanProgress = { phase: "status", fetched: 0, expected: ids.length, message: "Hazırlanıyor..." };
+      const controller = state.controller = ftCreateScanController(tab, info => {
+        state.scanProgress = info;
+        updateProgressBarOnly();
+      }, { speed: state.speed, delayRange: FT_COUNT_DELAYS[state.speed] });
+      render();
+      let closed = 0;
+      try {
+        for (const [index, id] of ids.entries()) {
+          const progress = { phase: "status", fetched: index, expected: ids.length };
+          controller.assertSameAccount();
+          await controller.waitIfPaused(progress);
+          const username = userDisplay(id).u;
+          controller.notify({ ...progress, message: "Hesap açık mı: " + (index + 1) + " / " + ids.length + " (@" + username + ")" });
+          const result = await ftCheckAccountById(id, username, isOwnProfile());
+          if (result.status === "rate_limited") throw new Error("Instagram hız sınırına takıldı; kalan hesapları daha sonra kontrol edebilirsin.");
+          state.accountChecks.set(id, result);
+          if (result.status === "gone" || result.status === "active") state.users = await ftStore.saveAccountStatus(profileId, id, result.status);
+          if (result.status === "gone") closed++;
+          if (index + 1 < ids.length) {
+            const [minDelay, maxDelay] = controller.delayRange;
+            await controller.sleep(minDelay + Math.random() * (maxDelay - minDelay), { ...progress, fetched: index + 1 });
+          }
+        }
+        ftShowToast(doc, closed ? closed + " hesap kapanmış (dondurulmuş veya silinmiş)." : "Kontrol edilenler arasında kapandığı doğrulanan hesap yok.");
+      } catch (error) {
+        if (!state.disposed) ftShowToast(doc, controller.cancelled ? "Hesap kontrolü durduruldu." : error.message);
+      } finally {
+        state.scanning = false;
+        state.controller = null;
+        state.scanProgress = null;
+        if (!state.disposed) render();
+      }
     };
 
     const runFollowerCounts = async () => {
@@ -7532,6 +8013,7 @@
       state.lastError = null;
       state.scanning = true;
       state.scanTitle = "Takip\u00e7i say\u0131lar\u0131 al\u0131n\u0131yor...";
+      state.percent = 0;
       state.scanProgress = { phase: "counts", fetched: 0, expected: targets.length, page: 0, message: "Haz\u0131rlan\u0131yor..." };
       const controller = state.controller = ftCreateScanController(tab, info => {
         state.scanProgress = info;
@@ -7565,10 +8047,11 @@
       if (!msgEl || !state.scanProgress) return;
       msgEl.textContent = state.scanProgress.message || "\u0130\u015fleniyor...";
       if (fillEl) {
-        const exp = state.scanProgress.expected;
-        const got = state.scanProgress.fetched || 0;
-        const pct = typeof exp === "number" && exp > 0 ? Math.min(98, Math.round((got / exp) * 100)) : 25;
-        fillEl.style.width = pct + "%";
+        /* Never backwards: Instagram's own totals are only approximate. */
+        state.percent = Math.max(state.percent, state.scanProgress.percent || 0);
+        fillEl.style.width = state.percent + "%";
+        const titleEl = doc.querySelector("[data-ft-prog-title]");
+        if (titleEl) titleEl.textContent = state.scanTitle + " %" + state.percent;
       }
       if (pauseBtn && state.controller) {
         pauseBtn.textContent = state.controller.paused ? "Devam Et" : "Duraklat";
@@ -7584,6 +8067,8 @@
         p: !!rec?.p,
         v: !!rec?.v,
         f: typeof rec?.f === "number" ? rec.f : null,
+        s: rec?.s || null,
+        sa: rec?.sa || 0,
         h: Array.isArray(rec?.h) ? rec.h : [],
       };
     };
@@ -7643,6 +8128,13 @@
         fb.textContent = u.f.toLocaleString("tr-TR") + " takip\u00e7i";
         top.append(fb);
       }
+      if (u.s === "gone") {
+        const closed = doc.createElement("span");
+        closed.className = "ft-tag critical";
+        closed.textContent = "Hesap kapalı (dondurulmuş veya silinmiş)";
+        closed.title = "Kontrol: " + ftFormatDateTime(u.sa) + ". Instagram hangisi olduğunu bildirmez; seni engelleyen bir hesap da böyle görünebilir.";
+        top.append(closed);
+      }
       for (const b of badges) {
         const tag = doc.createElement("span");
         tag.className = "ft-tag " + (b.tone || "muted");
@@ -7667,7 +8159,8 @@
       act.className = "ft-row-actions";
 
       if (canCheck) {
-        const cached = state.accountChecks.get(id);
+        const cached = u.s === "gone" ? null : state.accountChecks.get(id) ||
+          (u.s === "active" ? { status: "active", label: "Hesap aktif", detail: "Kontrol: " + ftFormatDateTime(u.sa) } : null);
         if (cached) {
           const res = doc.createElement("span");
           res.className = "ft-check-res " + (cached.status === "active" ? "active" : cached.status === "missing" ? "missing" : "error");
@@ -7679,12 +8172,15 @@
           checkBtn.type = "button";
           checkBtn.className = "ft-btn sm";
           checkBtn.title = "Bu hesab\u0131n aktif mi yoksa dondurulmu\u015f/silinmi\u015f/engellemi\u015f mi oldu\u011funu tek istekle kontrol et";
-          checkBtn.textContent = "Durumu kontrol et";
+          checkBtn.textContent = u.s === "gone" ? "Tekrar kontrol et" : "Durumu kontrol et";
           checkBtn.addEventListener("click", async () => {
             checkBtn.disabled = true;
             checkBtn.textContent = "Kontrol...";
-            const result = await ftCheckAccountStatus(u.u, isOwnProfile());
+            const result = await ftCheckAccountById(id, u.u, isOwnProfile());
             state.accountChecks.set(id, result);
+            if (result.status === "gone" || result.status === "active") {
+              state.users = await ftStore.saveAccountStatus(state.profile.id, id, result.status);
+            }
             render();
           });
           act.append(checkBtn);
@@ -7792,6 +8288,7 @@
       else if (f === "followingGained") pool = diff.followingGained;
       else if (f === "becameMutual") pool = [...diff.byKey["O->M"], ...diff.byKey["I->M"], ...diff.byKey["N->M"]];
       else if (f === "reappeared") pool = diff.reappeared;
+      else if (f === "closed") pool = closedLost(diff);
       return pool.filter(tr => passesHideFilters(tr.id) && matchesSearch(tr.id, tr.meta.label + " " + tr.key));
     };
 
@@ -8057,7 +8554,8 @@
         body.className = "ft-banner-body";
         const title = doc.createElement("div");
         title.className = "ft-banner-title";
-        title.textContent = state.scanTitle;
+        title.dataset.ftProgTitle = "1";
+        title.textContent = state.scanTitle + " %" + state.percent;
         const msg = doc.createElement("div");
         msg.className = "ft-banner-desc";
         msg.dataset.ftProgMsg = "1";
@@ -8067,7 +8565,7 @@
         const fill = doc.createElement("div");
         fill.className = "ft-progress-fill";
         fill.dataset.ftProgFill = "1";
-        fill.style.width = "10%";
+        fill.style.width = state.percent + "%";
         bar.append(fill);
         body.append(title, msg, bar);
 
@@ -8411,11 +8909,11 @@
       const kpiDefs = [
         {
           tab: "followers", label: "Takip\u00e7i", val: diff.counts.currFollowers, delta: diff.isBaseline ? null : diff.counts.deltaFollowers,
-          sub: diff.isBaseline ? "Raporlanan: " + (targetSnap.reported?.followers ?? "-") : "+" + diff.followersGained.length + " / -" + diff.followersLost.length,
+          sub: diff.isBaseline ? "Profilde yazan: " + (targetSnap.reported?.followers ?? "-") : "+" + diff.followersGained.length + " / -" + diff.followersLost.length,
         },
         {
           tab: "following", label: "Takip Edilen", val: diff.counts.currFollowing, delta: diff.isBaseline ? null : diff.counts.deltaFollowing,
-          sub: diff.isBaseline ? "Raporlanan: " + (targetSnap.reported?.following ?? "-") : "+" + diff.followingGained.length + " / -" + diff.followingLost.length,
+          sub: diff.isBaseline ? "Profilde yazan: " + (targetSnap.reported?.following ?? "-") : "+" + diff.followingGained.length + " / -" + diff.followingLost.length,
         },
         {
           tab: "notFollowingBack", label: "Geri Takip Etmeyen", val: diff.counts.currO, delta: diff.isBaseline ? null : diff.counts.deltaO,
@@ -8451,6 +8949,9 @@
         const sub = doc.createElement("div");
         sub.className = "ft-kpi-sub";
         sub.textContent = kd.sub;
+        if (diff.isBaseline && (kd.tab === "followers" || kd.tab === "following")) {
+          sub.title = "Instagram'ın profilde gösterdiği sayı. Üstteki sayı ise listeden tek tek alınan hesaplardır; kapalı hesaplar yüzünden biraz farklı olabilir.";
+        }
         card.append(lbl, val, sub);
         card.addEventListener("click", () => {
           state.activeTab = kd.tab;
@@ -8626,6 +9127,44 @@
       parent.append(box);
     };
 
+    /* Which of the accounts that left were closed, and a button to check those not checked yet. */
+    const appendStatusBanner = (parent, sel) => {
+      const closed = closedLost(sel.diff).length;
+      const unknown = uncheckedLost(sel).length;
+      if (state.scanning || (!closed && !unknown)) return;
+      const box = doc.createElement("div");
+      box.className = "ft-banner " + (closed ? "critical" : "info");
+      const body = doc.createElement("div");
+      body.className = "ft-banner-body";
+      const title = doc.createElement("div");
+      title.className = "ft-banner-title";
+      title.textContent = closed ? closed + " hesap kapanmış (dondurulmuş veya silinmiş)" : "Listeden çıkan hesapların durumu";
+      const desc = doc.createElement("div");
+      desc.className = "ft-banner-desc";
+      desc.textContent = unknown ? unknown + " hesabın takibi mi bıraktığı yoksa kapandığı mı henüz kontrol edilmedi." : "Instagram bu hesapları artık göstermiyor. Seni engelleyen bir hesap da böyle görünebilir.";
+      body.append(title, desc);
+      const btns = doc.createElement("div");
+      btns.style.cssText = "display:flex;gap:6px";
+      const addButton = (label, action) => {
+        const button = doc.createElement("button");
+        button.type = "button";
+        button.className = "ft-btn sm";
+        button.textContent = label;
+        button.addEventListener("click", action);
+        btns.append(button);
+      };
+      if (closed) {
+        addButton("Göster", () => {
+          state.changeFilter = "closed";
+          state.shownLimit = FT_PAGE_LIMIT;
+          render();
+        });
+      }
+      if (unknown) addButton("Kontrol Et (" + unknown + ")", () => runStatusChecks());
+      box.append(body, btns);
+      parent.append(box);
+    };
+
     const renderChangesTab = (parent, sel) => {
       const { diff } = sel;
       if (diff.isBaseline) {
@@ -8641,6 +9180,7 @@
       const chipDefs = [
         ["all", "T\u00fcm\u00fc", diff.transitions.length, ""],
         ["mutualBreaks", "\u00c7ift y\u00f6nl\u00fc kopma (M\u2192N)", diff.mutualBreaks.length, "critical"],
+        ["closed", "Hesab\u0131 kapananlar", closedLost(diff).length, "critical"],
         ["newO", "Yeni geri etmeyen", diff.newNotFollowingBack.length, "danger"],
         ["M->O", "Takibi b\u0131rakt\u0131 (M\u2192O)", diff.byKey["M->O"].length, "danger"],
         ["N->O", "Yeni takip / geri yok (N\u2192O)", diff.byKey["N->O"].length, "warn"],
@@ -8668,6 +9208,7 @@
       }
       appendHideChips(chips, diff.transitions.map(tr => tr.id));
       parent.append(chips);
+      appendStatusBanner(parent, sel);
       appendCountBanner(parent, sel);
       renderSearchToolbar(parent, { showSort: false });
 
@@ -9177,21 +9718,65 @@
 
   /* ---------- Start ---------- */
 
-  /* Each bookmarklet click turns the buttons on or off. */
+  /* The userscript runs before the page is drawn (@run-at document-start), so that a page of our
+     own shows its own background from the start and, at an old robots.txt address, hides the raw
+     text until the page is replaced. Everything else waits for Instagram's page to be parsed. */
+  function coverPage() {
+    const style = document.createElement("style");
+    style.textContent = "html{background:" + (ftResolveEffectiveTheme() === "light" ? "#fafafa" : "#111") + "!important}body{display:none!important}";
+    const cover = () => {
+      if (!document.documentElement) return false;
+      document.documentElement.append(style);
+      return true;
+    };
+    let observer = null;
+    if (!cover()) {
+      observer = new MutationObserver(() => {
+        if (cover()) observer.disconnect();
+      });
+      observer.observe(document, { childList: true });
+    }
+    return () => {
+      observer?.disconnect();
+      style.remove();
+    };
+  }
   function start() {
+    if (document.readyState !== "loading") {
+      startNow();
+      return;
+    }
+    const uncover = galleryOfPage() ? coverPage() : null;
+    document.addEventListener("DOMContentLoaded", () => setTimeout(() => {
+      try {
+        startNow();
+      } catch (error) {
+        reportStartError(error);
+      } finally {
+        uncover?.();
+      }
+    }), { once: true });
+  }
+  function reportStartError(error) {
+    console.error("[Instagram Downloader]", error);
+    alert("Bir sorun oluştu: " + error.message);
+  }
+
+  /* Each bookmarklet click turns the buttons on or off. */
+  function startNow() {
     if (!/(^|\.)instagram\.com$/.test(location.hostname)) {
-      alert("Instagram Downloader only works on instagram.com.");
+      alert("Instagram Downloader yalnızca instagram.com'da çalışır.");
       return;
     }
     if (window.__instagramDownloader) {
       window.__instagramDownloader.stop();
       window.__instagramDownloader = null;
-      toast("Instagram Downloader is off.");
+      toast("Instagram Downloader kapatıldı.");
       return;
     }
     if (typeof GM_registerMenuCommand === "function" && !window.__instagramDownloaderMenu) {
       window.__instagramDownloaderMenu = true;
-      GM_registerMenuCommand("Downloads", () => openDownloads(DOWNLOADS_SITE));
+      GM_registerMenuCommand("İndirilenler", () => openDownloads(DOWNLOADS_SITE));
       GM_registerMenuCommand("Takip Takibi", () => openFollowTracker(profileOfPage()));
       GM_registerMenuCommand("Takip Takibi (T\u00fcm Profiller)", () => openFollowTracker(null));
     }
@@ -9208,13 +9793,12 @@
         buttons.stop();
       },
     };
-    if (!AUTO_START) toast("Instagram Downloader is on. Click the bookmarklet again to turn it off.");
+    if (!AUTO_START) toast("Instagram Downloader açıldı. Kapatmak için yer imine yeniden tıkla.");
   }
 
   try {
     start();
   } catch (error) {
-    console.error("[Instagram Downloader]", error);
-    alert("Something went wrong: " + error.message);
+    reportStartError(error);
   }
 })();
