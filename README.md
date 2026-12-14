@@ -51,7 +51,8 @@ highlights and profile pictures, at the largest size Instagram has.
    supports `@sandbox raw` / `@inject-into page`).
 2. Open
    [`instagram-downloader.user.js`](https://github.com/ataberkcemunal/instagram-downloader/raw/main/instagram-downloader.user.js)
-   and confirm the installation.
+   and confirm the installation. Tampermonkey then updates it by itself when a new version is
+   published here.
 3. Reload Instagram. If your browser blocks pop-ups on instagram.com, allow them: Open and the
    All posts / All highlights galleries open new tabs.
 

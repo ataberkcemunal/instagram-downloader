@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Instagram Downloader
-// @version      1.2
+// @version      1.2.18
 // @description  Adds download buttons to photos, videos, stories and profile pictures on Instagram.
 // @match        https://www.instagram.com/*
 // @grant        GM_getValue
@@ -11,6 +11,8 @@
 // @sandbox      raw
 // @inject-into  page
 // @run-at       document-idle
+// @updateURL    https://raw.githubusercontent.com/ataberkcemunal/instagram-downloader/main/instagram-downloader.user.js
+// @downloadURL  https://raw.githubusercontent.com/ataberkcemunal/instagram-downloader/main/instagram-downloader.user.js
 // ==/UserScript==
 /*
  * Instagram Downloader
