@@ -43,7 +43,7 @@ highlights and profile pictures, at the largest size Instagram has.
   - Full snapshot history with bulk old-snapshot pruning (keep last N, older than X days,
     checkbox selection, per-row delete older, or wipe all), per-account timeline modal,
     configurable scan speed (`Hızlı` / `Dengeli` / `Güvenli`), automatic Light/Dark theme synced
-    with Instagram (with manual override), JSON backup/import, and CSV export.
+    with Instagram (with manual override), clipboard copy list, JSON backup/import, and CSV export.
 
 ## Install
 

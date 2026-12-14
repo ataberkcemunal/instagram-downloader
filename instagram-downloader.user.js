@@ -4774,11 +4774,13 @@
     return { userDict, usernameChanges };
   }
 
-  /* Formats an RFC 4180 CSV string with UTF-8 BOM so Turkish characters open cleanly in Excel. */
+  /* Formats an RFC 4180 CSV string with UTF-8 BOM (for Excel Turkish characters) and neutralizes
+     spreadsheet formula-injection prefixes (=, +, -, @, tab, CR) with a leading apostrophe. */
   function ftBuildCsv(headers, rows) {
     const cell = value => {
-      const text = String(value ?? "");
-      return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+      const raw = String(value ?? "");
+      const safe = /^[=+\-@\t\r]/.test(raw) ? "'" + raw : raw;
+      return /[",\r\n]/.test(safe) ? '"' + safe.replace(/"/g, '""') + '"' : safe;
     };
     return "\uFEFF" + [headers, ...rows].map(row => row.map(cell).join(",")).join("\r\n");
   }
@@ -5211,20 +5213,26 @@
   /* ---------- Follow tracker: Instagram API client ---------- */
 
   const FT_SPEED_MODES = {
-    fast: { key: "fast", label: "H\u0131zl\u0131", pageSize: 50, delayRange: [250, 450], estSecPerPage: 0.6 },
-    balanced: { key: "balanced", label: "Dengeli", pageSize: 50, delayRange: [700, 1100], estSecPerPage: 1.2 },
-    safe: { key: "safe", label: "G\u00fcvenli", pageSize: 50, delayRange: [1400, 2200], estSecPerPage: 2.1 },
+    fast: { key: "fast", label: "H\u0131zl\u0131", pageSize: 50, delayRange: [250, 450], breatherEvery: 15, breatherRange: [2000, 3500], estSecPerPage: 0.7 },
+    balanced: { key: "balanced", label: "Dengeli", pageSize: 50, delayRange: [700, 1100], breatherEvery: 15, breatherRange: [5000, 8000], estSecPerPage: 1.4 },
+    safe: { key: "safe", label: "G\u00fcvenli", pageSize: 50, delayRange: [1400, 2200], breatherEvery: 15, breatherRange: [8000, 14000], estSecPerPage: 2.5 },
   };
   const FT_SPEED_KEY = "instagramDownloader.ftSpeed";
   const FT_PAGE_SIZE = 50;
-  const FT_DELAY_MIN = 250;
-  const FT_DELAY_MAX = 450;
+  const FT_PAGE_SAFETY_LIMIT = 2000;
   const FT_BACKOFF_MS = [15000, 30000, 60000];
   const FT_LARGE_ACCOUNT_THRESHOLD = 4000;
   const FT_VERIFY_BATCH = 25;
   const FT_VERIFY_MAX_PER_SIDE = 1500;
   const FT_INDIVIDUAL_VERIFY_MAX = 60;
   const FT_QUERY_VERIFY_MAX = 30;
+  const FT_ASBD_ID = "359341";
+  const FT_WWW_CLAIM_SESSION_KEY = "www-claim-v2";
+  const FT_WWW_CLAIM_LOCAL_KEY = "instagramDownloader.igWwwClaim";
+  const FT_WEB_SESSION_ID = [0, 0, 0]
+    .map(() => Math.random().toString(36).slice(2, 8).padEnd(6, "0"))
+    .join(":");
+  let ftWwwClaim = null;
 
   function ftGetSpeedMode() {
     try {
@@ -5241,23 +5249,183 @@
     } catch (ignored) {}
   }
 
-  function ftRandomUuid() {
-    try {
-      if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
-    } catch (ignored) {}
-    return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, ch => {
-      const r = Math.floor(Math.random() * 16);
-      return (ch === "x" ? r : (r & 0x3) | 0x8).toString(16);
-    });
+  function ftReadCookie(name) {
+    const cookie = typeof document !== "undefined" && typeof document.cookie === "string" ? document.cookie : "";
+    if (!cookie) return null;
+    const parts = ("; " + cookie).split("; " + name + "=");
+    if (parts.length < 2) return null;
+    return parts.pop().split(";").shift() || null;
   }
 
-  function ftApiHeaders() {
-    const cookie = typeof document !== "undefined" && typeof document.cookie === "string" ? document.cookie : "";
-    const csrf = cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/)?.[1] || "";
+  function ftGetWwwClaim() {
+    if (ftWwwClaim !== null) return ftWwwClaim;
+    try {
+      const fromSession = typeof sessionStorage !== "undefined" ? sessionStorage.getItem(FT_WWW_CLAIM_SESSION_KEY) : null;
+      if (fromSession) {
+        ftWwwClaim = fromSession;
+        return ftWwwClaim;
+      }
+    } catch (ignored) {}
+    try {
+      const fromLocal = typeof localStorage !== "undefined" ? localStorage.getItem(FT_WWW_CLAIM_LOCAL_KEY) : null;
+      if (fromLocal) {
+        ftWwwClaim = fromLocal;
+        return ftWwwClaim;
+      }
+    } catch (ignored) {}
+    ftWwwClaim = "0";
+    return ftWwwClaim;
+  }
+
+  function ftRememberWwwClaim(response) {
+    try {
+      const claim = response?.headers?.get?.("x-ig-set-www-claim");
+      if (!claim) return;
+      ftWwwClaim = claim;
+      try {
+        if (typeof sessionStorage !== "undefined") sessionStorage.setItem(FT_WWW_CLAIM_SESSION_KEY, claim);
+      } catch (ignored) {}
+      try {
+        if (typeof localStorage !== "undefined") localStorage.setItem(FT_WWW_CLAIM_LOCAL_KEY, claim);
+      } catch (ignored) {}
+    } catch (ignored) {}
+  }
+
+  function ftSyncWwwClaim() {
+    if (typeof location !== "undefined" && location.pathname === "/robots.txt") return;
+    try {
+      const claim = typeof sessionStorage !== "undefined" ? sessionStorage.getItem(FT_WWW_CLAIM_SESSION_KEY) : null;
+      if (claim) {
+        ftWwwClaim = claim;
+        if (typeof localStorage !== "undefined") localStorage.setItem(FT_WWW_CLAIM_LOCAL_KEY, claim);
+      }
+    } catch (ignored) {}
+  }
+
+  /* Mirrors instagram.com's own web client headers on /api/v1 calls so long paginated scans
+     and verification probes aren't downgraded or soft-throttled as unrecognised clients. */
+  function ftApiHeaders(extra = {}) {
+    const csrf = ftReadCookie("csrftoken") || "";
     return {
       "X-IG-App-ID": APP_ID,
+      "X-ASBD-ID": FT_ASBD_ID,
+      "X-IG-WWW-Claim": ftGetWwwClaim(),
+      "X-Web-Session-ID": FT_WEB_SESSION_ID,
+      "X-Requested-With": "XMLHttpRequest",
+      "Accept": "*/*",
       ...(csrf ? { "X-CSRFToken": csrf } : {}),
+      ...extra,
     };
+  }
+
+  /* Defensively parses an Instagram /api/v1 response: refreshes X-IG-WWW-Claim, strips Meta's
+     "for (;;);" anti-XSSI prefix, and distinguishes auth failures from soft rate-limits (such as
+     HTTP 200 HTML pages, redirects to "/", spam flags, or "please wait" JSON failures). */
+  async function ftParseApiResponse(response) {
+    ftRememberWwwClaim(response);
+    let redirectPath = "";
+    if (response?.redirected && response?.url) {
+      try {
+        redirectPath = new URL(response.url, "https://www.instagram.com").pathname;
+      } catch (ignored) {
+        redirectPath = "";
+      }
+    }
+    const contentType = String(response?.headers?.get?.("content-type") || "");
+    let data = null;
+    let notJson = false;
+    if (typeof response?.text === "function") {
+      const text = await response.text().catch(() => "");
+      if (contentType && !/json/i.test(contentType)) {
+        notJson = true;
+      } else {
+        try {
+          data = JSON.parse(text.replace(/^for \(;;\);/, ""));
+        } catch (ignored) {
+          notJson = true;
+        }
+      }
+    } else if (typeof response?.json === "function") {
+      try {
+        data = await response.json();
+      } catch (ignored) {
+        notJson = true;
+      }
+    } else {
+      notJson = true;
+    }
+
+    const msg = typeof data?.message === "string" ? data.message : "";
+    const status = response?.status || 0;
+    let errorKind = null;
+    if (status === 401 || status === 403 || redirectPath.startsWith("/accounts/login") ||
+        data?.require_login === true || /login_required/i.test(msg)) {
+      errorKind = "auth";
+    } else if (status === 429 || redirectPath === "/" || (response?.ok && notJson) ||
+        data?.spam === true || /feedback_required|checkpoint|action_blocked|rate limit|please wait/i.test(msg)) {
+      errorKind = "rate_limit";
+    } else if (status >= 500) {
+      errorKind = "server";
+    } else if (!response?.ok || data?.status === "fail") {
+      errorKind = "http";
+    }
+    return { ok: !errorKind && data !== null, status, data, notJson, errorKind, message: msg };
+  }
+
+  /* Collects every ID representation (pk_id, id, pk) plus lowercase username from a raw friendship
+     entry so followers/following lists still reconcile even if Instagram mixes pk/pk_id fields. */
+  function ftExtractUserIdentities(user) {
+    const ids = [];
+    for (const raw of [user?.pk_id, user?.id, user?.pk]) {
+      if (raw !== undefined && raw !== null) {
+        const s = String(raw).trim();
+        if (s && !ids.includes(s)) ids.push(s);
+      }
+    }
+    const username = String(user?.username || "").trim().toLowerCase();
+    return { ids, username };
+  }
+
+  /* Aligns followersMap and followingMap keys within the same scan when an account appears under
+     different ID fields (e.g. numeric pk vs string pk_id) or the same exact lowercase username. */
+  function ftReconcileUserIdentities(followersMap, followingMap) {
+    const byId = new Map();
+    const byUsername = new Map();
+    for (const [key, user] of followersMap.entries()) {
+      const { ids, username } = ftExtractUserIdentities(user);
+      byId.set(key, key);
+      for (const cid of ids) {
+        if (!byId.has(cid)) byId.set(cid, key);
+      }
+      for (const cid of (user.allIds || [])) {
+        if (!byId.has(cid)) byId.set(cid, key);
+      }
+      if (username && !byUsername.has(username)) byUsername.set(username, key);
+    }
+    let merged = 0;
+    for (const [key, user] of [...followingMap.entries()]) {
+      if (followersMap.has(key)) continue;
+      const { ids, username } = ftExtractUserIdentities(user);
+      const candidates = [...new Set([key, ...ids, ...(user.allIds || [])])];
+      let matchedKey = null;
+      for (const cid of candidates) {
+        if (byId.has(cid)) {
+          matchedKey = byId.get(cid);
+          break;
+        }
+      }
+      if (!matchedKey && username && byUsername.has(username)) {
+        matchedKey = byUsername.get(username);
+      }
+      if (matchedKey && matchedKey !== key) {
+        followingMap.delete(key);
+        if (!followingMap.has(matchedKey)) {
+          followingMap.set(matchedKey, { ...user, pk: matchedKey });
+        }
+        merged++;
+      }
+    }
+    return merged;
   }
 
   let ftCachedViewerId = null;
@@ -5282,12 +5450,12 @@
     if (ftVerifiedViewerInTab && ftCachedViewerId) return ftCachedViewerId;
     try {
       const cu = await fetch("/api/v1/accounts/current_user/?edit=true", {
-        credentials: "include",
+        credentials: "same-origin",
         headers: ftApiHeaders(),
       }).catch(() => null);
-      if (cu?.ok) {
-        const data = await cu.json().catch(() => null);
-        const pk = data?.user?.pk_id ?? data?.user?.pk ?? data?.user?.id;
+      if (cu) {
+        const parsed = await ftParseApiResponse(cu);
+        const pk = parsed.ok ? (parsed.data?.user?.pk_id ?? parsed.data?.user?.pk ?? parsed.data?.user?.id) : null;
         if (pk && String(pk) !== "0") {
           ftVerifiedViewerInTab = true;
           ftSaveViewerId(String(pk));
@@ -5296,7 +5464,7 @@
       }
     } catch (ignored) {}
     try {
-      const res = await fetch("/", { credentials: "include" });
+      const res = await fetch("/", { credentials: "same-origin" });
       if (res.ok) {
         const found = ftExtractViewerIdFromText(await res.text());
         if (found) {
@@ -5388,6 +5556,7 @@
   function ftWatchInstagramTheme() {
     if (typeof location !== "undefined" && location.pathname === "/robots.txt") return () => {};
     ftSyncInstagramTheme();
+    ftSyncWwwClaim();
     ftViewerId();
     const onCheck = () => ftSyncInstagramTheme();
     const obs = typeof MutationObserver === "function" ? new MutationObserver(onCheck) : null;
@@ -5517,18 +5686,29 @@
     if (direct) return direct;
     if (username) {
       const escaped = username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const before = new RegExp('"(?:id|pk)"\\s*:\\s*"?(\\d{3,})"?[^]{0,180}"username"\\s*:\\s*"' + escaped + '"', "i").exec(html);
+      const before = new RegExp('"(?:pk|pk_id|id)"\\s*:\\s*"?(\\d{3,})"?[^]{0,180}"username"\\s*:\\s*"' + escaped + '"', "i").exec(html);
       if (before) return before[1];
-      const after = new RegExp('"username"\\s*:\\s*"' + escaped + '"[^]{0,180}"(?:id|pk)"\\s*:\\s*"?(\\d{3,})"?', "i").exec(html);
+      const after = new RegExp('"username"\\s*:\\s*"' + escaped + '"[^]{0,600}?"(?:pk|pk_id|id)"\\s*:\\s*"?(\\d{3,})"?', "i").exec(html);
       if (after) return after[1];
     }
     return null;
   }
 
+  function ftDecodeHtmlEntities(text) {
+    return String(text || "")
+      .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+      .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
+      .replace(/&quot;/g, '"')
+      .replace(/&#0?39;|&apos;/g, "'")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&amp;/g, "&");
+  }
+
   function ftExtractFullNameFromHtml(html, username) {
     if (!html) return "";
     const title = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "";
-    const decoded = title.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").trim();
+    const decoded = ftDecodeHtmlEntities(title).trim();
     const match = titleMatch(decoded);
     if (match && (!username || match[2].toLowerCase() === username.toLowerCase())) return match[1].trim();
     return "";
@@ -5597,29 +5777,24 @@
   async function ftFetchUserInfoById(userId, fallbackUsername, fallbackFullName, viewerId) {
     const headers = ftApiHeaders();
     const response = await fetch("/api/v1/users/" + encodeURIComponent(userId) + "/info/", {
-      credentials: "include",
+      credentials: "same-origin",
       headers,
     }).catch(() => null);
-    if (!response || !response.ok) return null;
-    let data = null;
-    try {
-      data = await response.json();
-    } catch (ignored) {
-      return null;
-    }
-    const user = data?.user;
+    if (!response) return null;
+    const parsed = await ftParseApiResponse(response);
+    if (!parsed.ok) return null;
+    const user = parsed.data?.user;
     if (!user?.pk && !user?.id) return null;
     let friendship = null;
-    const isOwn = !!viewerId && String(user.pk ?? user.id) === String(viewerId);
+    const isOwn = !!viewerId && String(user.pk_id ?? user.pk ?? user.id) === String(viewerId);
     if (user.is_private && !isOwn && typeof user.friendship_status?.following !== "boolean") {
       const fRes = await fetch("/api/v1/friendships/show/" + encodeURIComponent(userId) + "/", {
-        credentials: "include",
-        headers,
+        credentials: "same-origin",
+        headers: ftApiHeaders(),
       }).catch(() => null);
-      if (fRes?.ok) {
-        try {
-          friendship = await fRes.json();
-        } catch (ignored) {}
+      if (fRes) {
+        const fParsed = await ftParseApiResponse(fRes);
+        if (fParsed.ok) friendship = fParsed.data;
       }
     }
     return ftBuildMetaFromUserInfo(user, fallbackUsername, fallbackFullName, viewerId, friendship);
@@ -5638,25 +5813,21 @@
 
     /* Stage 1: web_profile_info */
     const webRes = await fetch("/api/v1/users/web_profile_info/?username=" + encodeURIComponent(clean), {
-      credentials: "include",
+      credentials: "same-origin",
       headers,
     }).catch(() => null);
     if (webRes) {
-      if (webRes.status === 429) {
+      const parsed = await ftParseApiResponse(webRes);
+      if (parsed.errorKind === "rate_limit" && webRes.status === 429) {
         throw new Error("Instagram ge\u00e7ici h\u0131z s\u0131n\u0131r\u0131 uygulad\u0131 (429). Birka\u00e7 dakika sonra tekrar dene.");
       }
-      if (webRes.status === 401 || webRes.status === 403) authFailures++;
-      if (webRes.ok) {
-        try {
-          const data = await webRes.json();
-          const user = data?.data?.user;
-          if (user?.id) return ftBuildMetaFromUserInfo(user, clean, "", viewerId);
-          diag.push("web_profile_info:empty");
-        } catch (ignored) {
-          diag.push("web_profile_info:parse");
-        }
+      if (parsed.errorKind === "auth") authFailures++;
+      if (parsed.ok) {
+        const user = parsed.data?.data?.user;
+        if (user?.id) return ftBuildMetaFromUserInfo(user, clean, "", viewerId);
+        diag.push("web_profile_info:empty");
       } else {
-        diag.push("web_profile_info:" + webRes.status);
+        diag.push("web_profile_info:" + (parsed.notJson && webRes.ok ? "non_json" : webRes.status));
       }
     } else {
       diag.push("web_profile_info:net");
@@ -5670,7 +5841,10 @@
     }
 
     /* Stage 3: Profile HTML page -> profile_id -> /api/v1/users/<id>/info/ */
-    const pageRes = await fetch("/" + encodeURIComponent(clean) + "/", { credentials: "include" }).catch(() => null);
+    const pageRes = await fetch("/" + encodeURIComponent(clean) + "/", {
+      credentials: "same-origin",
+      headers: { Accept: "text/html" },
+    }).catch(() => null);
     if (pageRes) {
       if (pageRes.status === 429) {
         throw new Error("Instagram ge\u00e7ici h\u0131z s\u0131n\u0131r\u0131 uygulad\u0131 (429). Birka\u00e7 dakika sonra tekrar dene.");
@@ -5717,27 +5891,25 @@
 
     /* Stage 4: TopSearch exact username match */
     const searchRes = await fetch("/api/v1/web/search/topsearch/?context=blended&query=" + encodeURIComponent(clean) + "&include_reel=false", {
-      credentials: "include",
-      headers,
+      credentials: "same-origin",
+      headers: ftApiHeaders(),
     }).catch(() => null);
-    if (searchRes?.ok) {
-      try {
-        const sData = await searchRes.json();
-        const match = (sData?.users || []).map(item => item?.user || item).find(user =>
-          user?.username?.toLowerCase() === clean.toLowerCase() && (user.pk || user.id));
+    if (searchRes) {
+      const sParsed = await ftParseApiResponse(searchRes);
+      if (sParsed.ok) {
+        const match = (sParsed.data?.users || []).map(item => item?.user || item).find(user =>
+          user?.username?.toLowerCase() === clean.toLowerCase() && (user.pk_id || user.pk || user.id));
         if (match) {
-          const pk = String(match.pk ?? match.id);
+          const pk = String(match.pk_id ?? match.pk ?? match.id);
           const enriched = await ftFetchUserInfoById(pk, match.username, match.full_name || "", viewerId);
           if (enriched) return enriched;
           return ftBuildMetaFromUserInfo(match, clean, "", viewerId);
         }
         diag.push("search:no_match");
-      } catch (ignored) {
-        diag.push("search:parse");
+      } else {
+        if (sParsed.errorKind === "auth") authFailures++;
+        diag.push("search:" + (sParsed.notJson && searchRes.ok ? "non_json" : searchRes.status));
       }
-    } else if (searchRes) {
-      if (searchRes.status === 401 || searchRes.status === 403) authFailures++;
-      diag.push("search:" + searchRes.status);
     }
 
     /* Stage 5: Own viewer ID fallback */
@@ -5786,8 +5958,22 @@
       get cancelled() { return cancelled; },
       pageSize: options.pageSize || speed.pageSize || FT_PAGE_SIZE,
       delayRange: options.delayRange ? [...options.delayRange] : [...speed.delayRange],
+      breatherEvery: options.breatherEvery ?? speed.breatherEvery ?? 15,
+      breatherRange: options.breatherRange ? [...options.breatherRange] : [...(speed.breatherRange || [2000, 3500])],
       backoffSchedule: options.backoffSchedule || FT_BACKOFF_MS,
+      requestCount: 0,
+      breathersTaken: 0,
+      startCookieUid: ftReadCookie("ds_user_id"),
       notify,
+      assertSameAccount() {
+        if (!controller.startCookieUid) return;
+        const current = ftReadCookie("ds_user_id");
+        if (current && current !== controller.startCookieUid) {
+          const err = new Error("Tarama s\u0131ras\u0131nda Instagram hesab\u0131 de\u011fi\u015fti; kar\u0131\u015f\u0131k veri kaydedilmemesi i\u00e7in tarama durduruldu.");
+          err.accountChanged = true;
+          throw err;
+        }
+      },
       slowDown() {
         const [minD, maxD] = controller.delayRange;
         controller.delayRange = [
@@ -5852,12 +6038,14 @@
       nextMaxId: null,
       page: 0,
       seenCursors: new Set(),
-      rankToken: ftRandomUuid(),
+      emptyPages: 0,
+      pageLimitHit: false,
       done: false,
     };
-    if (!listState.rankToken) listState.rankToken = ftRandomUuid();
+    if (typeof listState.emptyPages !== "number") listState.emptyPages = 0;
 
     while (!listState.done) {
+      controller.assertSameAccount?.();
       const progressBase = { phase: kind, fetched: listState.usersMap.size, expected, page: listState.page + 1 };
       await controller.waitIfPaused(progressBase);
       controller.notify({
@@ -5868,16 +6056,17 @@
 
       const pageCount = controller.pageSize || FT_PAGE_SIZE;
       const url = "/api/v1/friendships/" + encodeURIComponent(userId) + "/" + kind + "/?count=" + pageCount +
-        (kind === "followers" ? "&search_surface=follow_list_page" : "") +
+        "&search_surface=follow_list_page" +
         (listState.nextMaxId ? "&max_id=" + encodeURIComponent(listState.nextMaxId) : "");
 
       let data = null;
       let lastError = null;
       for (let attempt = 0; attempt <= controller.backoffSchedule.length; attempt++) {
+        controller.assertSameAccount?.();
         await controller.waitIfPaused(progressBase);
         let response = null;
         try {
-          response = await fetch(url, { credentials: "include", headers: ftApiHeaders() });
+          response = await fetch(url, { credentials: "same-origin", headers: ftApiHeaders() });
         } catch (networkError) {
           lastError = new Error("A\u011f hatas\u0131: Instagram'a ula\u015f\u0131lamad\u0131.");
           if (attempt < controller.backoffSchedule.length) {
@@ -5887,29 +6076,34 @@
           break;
         }
 
-        if (response.status === 401 || response.status === 403) {
-          throw new Error("Instagram eri\u015fimi reddetti (HTTP " + response.status + "). Oturumunu yenileyip tekrar dene.");
+        const parsed = await ftParseApiResponse(response);
+        controller.assertSameAccount?.();
+
+        if (parsed.errorKind === "auth") {
+          throw new Error("Instagram oturumu do\u011frulanamad\u0131 (HTTP " + parsed.status + "). Giri\u015f yap\u0131p sayfay\u0131 yeniledikten sonra tekrar dene.");
         }
-        if (response.status === 429 || response.status >= 500) {
-          if (response.status === 429) controller.slowDown?.();
-          lastError = new Error(response.status === 429
-            ? "Instagram h\u0131z s\u0131n\u0131r\u0131na tak\u0131ld\u0131 (429). Biraz bekleyip kald\u0131\u011f\u0131 yerden devam edebilirsin."
-            : "Instagram sunucu hatas\u0131 (HTTP " + response.status + ").");
+        if (parsed.errorKind === "rate_limit" || parsed.errorKind === "server") {
+          if (parsed.errorKind === "rate_limit") controller.slowDown?.();
+          const softNote = parsed.status === 200 && parsed.notJson ? "yumu\u015fak k\u0131s\u0131tlama / HTML yan\u0131t"
+            : parsed.status === 429 ? "429"
+            : parsed.message ? parsed.message.slice(0, 60)
+            : "HTTP " + parsed.status;
+          lastError = new Error(parsed.errorKind === "rate_limit"
+            ? "Instagram h\u0131z s\u0131n\u0131r\u0131na tak\u0131ld\u0131 (" + softNote + "). Biraz bekleyip kald\u0131\u011f\u0131 yerden devam edebilirsin."
+            : "Instagram sunucu hatas\u0131 (HTTP " + parsed.status + ").");
           if (attempt < controller.backoffSchedule.length) {
-            const reason = response.status === 429 ? "Instagram h\u0131z s\u0131n\u0131r\u0131 (429), h\u0131z d\u00fc\u015f\u00fcr\u00fcld\u00fc" : "Sunucu hatas\u0131 (" + response.status + ")";
+            const reason = parsed.errorKind === "rate_limit"
+              ? "Instagram h\u0131z s\u0131n\u0131r\u0131 (" + softNote + "), h\u0131z d\u00fc\u015f\u00fcr\u00fcld\u00fc"
+              : "Sunucu hatas\u0131 (" + parsed.status + ")";
             await controller.sleep(controller.backoffSchedule[attempt], progressBase, reason);
             continue;
           }
           break;
         }
-        if (!response.ok) {
-          throw new Error(label + " listesi al\u0131namad\u0131 (HTTP " + response.status + ").");
+        if (!parsed.ok) {
+          throw new Error(label + " listesi al\u0131namad\u0131 (HTTP " + parsed.status + (parsed.message ? ": " + parsed.message : "") + ").");
         }
-        try {
-          data = await response.json();
-        } catch (parseError) {
-          throw new Error("Instagram ge\u00e7erli veri d\u00f6nd\u00fcrmedi (oturum sona ermi\u015f olabilir).");
-        }
+        data = parsed.data;
         if (!Array.isArray(data?.users)) {
           throw new Error(label + " listesi yan\u0131t\u0131 beklenmeyen bi\u00e7imde.");
         }
@@ -5920,11 +6114,14 @@
       if (lastError) throw lastError;
 
       listState.page++;
+      controller.requestCount = (controller.requestCount || 0) + 1;
       for (const user of data.users) {
-        const id = String(user?.pk_id ?? user?.id ?? user?.pk ?? "").trim();
+        const { ids } = ftExtractUserIdentities(user);
+        const id = ids[0] || "";
         if (!id) continue;
         listState.usersMap.set(id, {
           pk: id,
+          allIds: ids,
           username: user.username || "",
           full_name: user.full_name || "",
           is_private: !!user.is_private,
@@ -5933,16 +6130,30 @@
         });
       }
 
+      if (data.users.length === 0) listState.emptyPages++;
+      else listState.emptyPages = 0;
+
       const nextCursor = data.next_max_id ? String(data.next_max_id) : null;
-      if (!nextCursor || listState.seenCursors.has(nextCursor)) {
+      if (listState.page >= FT_PAGE_SAFETY_LIMIT) {
+        listState.pageLimitHit = true;
+        listState.nextMaxId = null;
+        listState.done = true;
+      } else if (!nextCursor || data.has_more === false || listState.emptyPages >= 2 || listState.seenCursors.has(nextCursor)) {
         listState.nextMaxId = null;
         listState.done = true;
       } else {
         listState.seenCursors.add(nextCursor);
         listState.nextMaxId = nextCursor;
+        const pageCtx = { phase: kind, fetched: listState.usersMap.size, expected, page: listState.page };
         const [minDelay, maxDelay] = controller.delayRange;
         const jitter = minDelay + Math.floor(Math.random() * Math.max(1, maxDelay - minDelay));
-        await controller.sleep(jitter, { phase: kind, fetched: listState.usersMap.size, expected, page: listState.page });
+        await controller.sleep(jitter, pageCtx);
+        if (controller.breatherEvery > 0 && controller.requestCount % controller.breatherEvery === 0) {
+          const [bMin, bMax] = controller.breatherRange || [2000, 3500];
+          const pauseMs = bMin + Math.floor(Math.random() * Math.max(1, bMax - bMin));
+          controller.breathersTaken = (controller.breathersTaken || 0) + 1;
+          await controller.sleep(pauseMs, pageCtx, "H\u0131z s\u0131n\u0131r\u0131ndan ka\u00e7\u0131nmak i\u00e7in k\u0131sa mola");
+        }
       }
     }
 
@@ -5970,13 +6181,9 @@
       ];
       if (batchTargets.length) {
         info.ran = true;
-        const headers = {
-          ...ftApiHeaders(),
-          "X-Requested-With": "XMLHttpRequest",
-          "Content-Type": "application/x-www-form-urlencoded",
-        };
         let usedShowMany = false;
         for (let i = 0; i < batchTargets.length; i += FT_VERIFY_BATCH) {
+          controller.assertSameAccount?.();
           const progressBase = { phase: "verify", fetched: i, expected: batchTargets.length, page: Math.floor(i / FT_VERIFY_BATCH) + 1 };
           await controller.waitIfPaused(progressBase);
           controller.notify({
@@ -5987,14 +6194,15 @@
           const body = new URLSearchParams({ user_ids: chunk.join(",") }).toString();
           const response = await fetch("/api/v1/friendships/show_many/", {
             method: "POST",
-            credentials: "include",
-            headers,
+            credentials: "same-origin",
+            headers: ftApiHeaders({ "Content-Type": "application/x-www-form-urlencoded" }),
             body,
           }).catch(() => null);
           info.showManyStatus = response ? response.status : 0;
-          if (!response || !response.ok) break;
-          const data = await response.json().catch(() => null);
-          const statuses = data?.friendship_statuses;
+          if (!response) break;
+          const parsed = await ftParseApiResponse(response);
+          if (!parsed.ok) break;
+          const statuses = parsed.data?.friendship_statuses;
           if (!statuses || typeof statuses !== "object") break;
           usedShowMany = true;
           for (const id of chunk) {
@@ -6034,6 +6242,7 @@
         info.ran = true;
         let usedShow = false;
         for (let i = 0; i < showQueue.length; i++) {
+          controller.assertSameAccount?.();
           const id = showQueue[i];
           const progressBase = { phase: "verify", fetched: i, expected: showQueue.length, page: i + 1 };
           await controller.waitIfPaused(progressBase);
@@ -6042,13 +6251,14 @@
             message: "Tek tarafl\u0131 ili\u015fkiler do\u011frulan\u0131yor: " + (i + 1) + " / " + showQueue.length + "...",
           });
           const res = await fetch("/api/v1/friendships/show/" + encodeURIComponent(id) + "/", {
-            credentials: "include",
+            credentials: "same-origin",
             headers: ftApiHeaders(),
           }).catch(() => null);
-          if (!res || res.status === 429) break;
-          if (!res.ok) continue;
-          const st = await res.json().catch(() => null);
-          if (!st || typeof st !== "object") continue;
+          if (!res) break;
+          const parsed = await ftParseApiResponse(res);
+          if (parsed.errorKind === "rate_limit" || parsed.errorKind === "auth") break;
+          if (!parsed.ok || !parsed.data || typeof parsed.data !== "object") continue;
+          const st = parsed.data;
           usedShow = true;
           if (typeof st.following === "boolean") {
             verifiedFollowing.add(id);
@@ -6078,6 +6288,7 @@
       info.ran = true;
       let usedQuery = false;
       for (let i = 0; i < ids.length; i++) {
+        controller.assertSameAccount?.();
         const id = ids[i];
         const user = sourceMap.get(id);
         if (!user?.username) continue;
@@ -6088,14 +6299,19 @@
           message: "Liste arama do\u011frulamas\u0131 (" + (i + 1) + " / " + ids.length + ")...",
         });
         const url = "/api/v1/friendships/" + encodeURIComponent(meta.id) + "/" + targetKind +
-          "/?count=12&query=" + encodeURIComponent(user.username);
-        const res = await fetch(url, { credentials: "include", headers: ftApiHeaders() }).catch(() => null);
-        if (!res || res.status === 429) break;
-        if (!res.ok) continue;
-        const data = await res.json().catch(() => null);
-        if (!Array.isArray(data?.users)) continue;
+          "/?count=12&query=" + encodeURIComponent(user.username) + "&search_surface=follow_list_page";
+        const res = await fetch(url, { credentials: "same-origin", headers: ftApiHeaders() }).catch(() => null);
+        if (!res) break;
+        const parsed = await ftParseApiResponse(res);
+        if (parsed.errorKind === "rate_limit" || parsed.errorKind === "auth") break;
+        if (!parsed.ok || !Array.isArray(parsed.data?.users)) continue;
         usedQuery = true;
-        const found = data.users.some(item => String(item?.pk_id ?? item?.id ?? item?.pk ?? "") === id);
+        const targetLower = user.username.toLowerCase();
+        const targetIds = new Set([id, ...(user.allIds || [])]);
+        const found = parsed.data.users.some(item => {
+          const ident = ftExtractUserIdentities(item);
+          return ident.ids.some(cid => targetIds.has(cid)) || (ident.username && ident.username === targetLower);
+        });
         if (found && !targetMap.has(id)) {
           targetMap.set(id, user);
           info.fixed++;
@@ -6128,10 +6344,11 @@
   async function ftScanProfile(username, controller, resumeContext = null, knownId = null) {
     const ctx = resumeContext || {
       meta: null,
-      followers: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), rankToken: ftRandomUuid(), done: false },
-      following: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), rankToken: ftRandomUuid(), done: false },
+      followers: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), emptyPages: 0, pageLimitHit: false, done: false },
+      following: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), emptyPages: 0, pageLimitHit: false, done: false },
     };
     try {
+      controller.assertSameAccount?.();
       if (!ctx.meta) {
         controller.notify({ phase: "meta", fetched: 0, expected: null, page: 0, message: "Profil bilgisi al\u0131n\u0131yor..." });
         ctx.meta = await ftFetchProfileMeta(username, knownId);
@@ -6147,6 +6364,7 @@
         await controller.sleep(minDelay, { phase: "following", fetched: ctx.following.usersMap.size, expected: ctx.meta.reportedFollowing, page: ctx.following.page });
         await ftFetchFriendshipList(ctx.meta.id, "following", ctx.meta.reportedFollowing, controller, ctx.following);
       }
+      const identityMerges = ftReconcileUserIdentities(ctx.followers.usersMap, ctx.following.usersMap);
       let verifyInfo = { ran: false, fixed: 0, methods: [], showManyStatus: null };
       if (!controller.cancelled) {
         verifyInfo = await ftVerifyFriendships(ctx.meta, ctx.followers.usersMap, ctx.following.usersMap, controller);
@@ -6160,21 +6378,31 @@
         following: followingUsers.length,
         reportedFollowers: ctx.meta.reportedFollowers,
         reportedFollowing: ctx.meta.reportedFollowing,
+        identityMerges,
         verify: verifyInfo,
       });
+      const hitLimit = !!(ctx.followers.pageLimitHit || ctx.following.pageLimitHit);
       const quality = ftDetectSnapshotQuality(
         { followers: ctx.meta.reportedFollowers, following: ctx.meta.reportedFollowing },
         { followers: followersUsers.length, following: followingUsers.length },
-        false,
-        null
+        hitLimit,
+        hitLimit ? "Sayfa g\u00fcvenlik s\u0131n\u0131r\u0131na (" + FT_PAGE_SAFETY_LIMIT + ") ula\u015f\u0131ld\u0131." : null
       );
       const sessionPics = new Map();
       for (const user of [...followersUsers, ...followingUsers]) {
         if (user.profile_pic_url) sessionPics.set(user.pk, user.profile_pic_url);
       }
-      return { meta: ctx.meta, followersUsers, followingUsers, quality, sessionPics, verifiedFixes: verifyInfo.fixed, verifyInfo };
+      return {
+        meta: ctx.meta,
+        followersUsers,
+        followingUsers,
+        quality,
+        sessionPics,
+        verifiedFixes: verifyInfo.fixed + identityMerges,
+        verifyInfo,
+      };
     } catch (error) {
-      error.resumeContext = ctx.meta ? ctx : null;
+      error.resumeContext = (!error.accountChanged && ctx.meta) ? ctx : null;
       error.cancelled = controller.cancelled;
       throw error;
     }
@@ -6188,15 +6416,15 @@
     if (!clean) return { status: "error", label: "Kontrol edilemedi", detail: "Ge\u00e7erli kullan\u0131c\u0131 ad\u0131 yok." };
     try {
       const response = await fetch("/api/v1/users/web_profile_info/?username=" + encodeURIComponent(clean), {
-        credentials: "include",
+        credentials: "same-origin",
         headers: ftApiHeaders(),
       });
-      if (response.status === 429) {
+      const parsed = await ftParseApiResponse(response);
+      if (parsed.errorKind === "rate_limit" && response.status === 429) {
         return { status: "rate_limited", label: "H\u0131z s\u0131n\u0131r\u0131 (429)", detail: "Biraz sonra tekrar dene." };
       }
-      if (response.ok) {
-        const data = await response.json().catch(() => null);
-        const user = data?.data?.user;
+      if (parsed.ok) {
+        const user = parsed.data?.data?.user;
         if (user?.id) {
           const hints = [];
           if (isOwnProfile) {
@@ -6222,12 +6450,22 @@
         }
       }
       /* Fallback: verify directly via profile page HTML */
-      const pageRes = await fetch("/" + encodeURIComponent(clean) + "/", { credentials: "include" }).catch(() => null);
+      const pageRes = await fetch("/" + encodeURIComponent(clean) + "/", {
+        credentials: "same-origin",
+        headers: { Accept: "text/html" },
+      }).catch(() => null);
       if (pageRes?.status === 429) {
         return { status: "rate_limited", label: "H\u0131z s\u0131n\u0131r\u0131 (429)", detail: "Biraz sonra tekrar dene." };
       }
       if (pageRes?.ok) {
         const html = await pageRes.text().catch(() => "");
+        if (/"HttpErrorPage"|page isn(?:'|\\u2019|\u2019)t available|sayfa kullan\u0131lam\u0131yor/i.test(html)) {
+          return {
+            status: "missing",
+            label: "Hesap bulunamad\u0131",
+            detail: "Hesap dondurulmu\u015f, silinmi\u015f, kullan\u0131c\u0131 ad\u0131 de\u011fi\u015fmi\u015f veya seni engellemi\u015f olabilir.",
+          };
+        }
         const pk = ftExtractProfileIdFromHtml(html, clean);
         if (pk) {
           const meta = await ftFetchUserInfoById(pk, clean, ftExtractFullNameFromHtml(html, clean), ftViewerId());
@@ -7052,16 +7290,25 @@
         render();
       }
     };
+    const onBeforeUnload = event => {
+      if (!state.scanning) return;
+      const msg = "Tarama devam ediyor; sayfadan ayr\u0131l\u0131rsan tarama kesilir.";
+      event.preventDefault();
+      event.returnValue = msg;
+      return msg;
+    };
     const dispose = () => {
       state.disposed = true;
       stopTheme();
       state.controller?.cancel();
       ftChannel?.removeEventListener("message", onChannelMsg);
-      tab.removeEventListener("beforeunload", dispose);
+      tab.removeEventListener("beforeunload", onBeforeUnload);
+      tab.removeEventListener("pagehide", dispose);
     };
     tab.__ftCleanup = dispose;
     ftChannel?.addEventListener("message", onChannelMsg);
-    tab.addEventListener("beforeunload", dispose);
+    tab.addEventListener("beforeunload", onBeforeUnload);
+    tab.addEventListener("pagehide", dispose);
 
     const getSelection = () => {
       const targetIdx = state.snapshots.findIndex(s => s.id === state.targetSnapId);
@@ -7105,8 +7352,8 @@
           }
           resumeCtx = {
             meta,
-            followers: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), rankToken: ftRandomUuid(), done: false },
-            following: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), rankToken: ftRandomUuid(), done: false },
+            followers: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), emptyPages: 0, pageLimitHit: false, done: false },
+            following: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), emptyPages: 0, pageLimitHit: false, done: false },
           };
         }
 
@@ -7311,13 +7558,13 @@
         const items = getFilteredTransitions(diff);
         if (state.changeFilter === "usernames") {
           const rows = diff.usernameChanges.filter(c => passesHideFilters(c.id) && matchesSearch(c.id, c.from + " " + c.to)).map(c => [
-            c.id, "@" + c.from, "@" + c.to, userDisplay(c.id).n,
+            c.id, c.from, c.to, userDisplay(c.id).n,
           ]);
           return { name: "kullanici-adi-degisiklikleri", headers: ["ID", "Eski Kullan\u0131c\u0131 Ad\u0131", "Yeni Kullan\u0131c\u0131 Ad\u0131", "Ad"], rows };
         }
         const rows = items.map(tr => {
           const u = userDisplay(tr.id);
-          return [tr.id, "@" + u.u, u.n, tr.key, tr.meta.label, tr.reappeared ? "Geri d\u00f6nd\u00fc" : "", "https://www.instagram.com/" + u.u + "/"];
+          return [tr.id, u.u, u.n, tr.key, tr.meta.label, tr.reappeared ? "Geri d\u00f6nd\u00fc" : "", "https://www.instagram.com/" + u.u + "/"];
         });
         return { name: "degisimler-" + state.changeFilter, headers: ["ID", "Kullan\u0131c\u0131 Ad\u0131", "Ad", "Ge\u00e7i\u015f", "A\u00e7\u0131klama", "Not", "Profil"], rows };
       }
@@ -7331,9 +7578,23 @@
       const listIds = getFilteredStateList(diff, upToTarget);
       const rows = listIds.map(item => {
         const u = userDisplay(item.id);
-        return [item.id, "@" + u.u, u.n, item.streak ? item.streak.scans + " tarama (" + ftFormatShortDate(item.streak.sinceAt) + ")" : "", item.transition ? item.transition.meta.label : "", "https://www.instagram.com/" + u.u + "/"];
+        return [item.id, u.u, u.n, item.streak ? item.streak.scans + " tarama (" + ftFormatShortDate(item.streak.sinceAt) + ")" : "", item.transition ? item.transition.meta.label : "", "https://www.instagram.com/" + u.u + "/"];
       });
       return { name: state.activeTab, headers: ["ID", "Kullan\u0131c\u0131 Ad\u0131", "Ad", "S\u00fcre", "Son Ge\u00e7i\u015f", "Profil"], rows };
+    };
+
+    const collectCurrentUsernames = (sel) => {
+      const { diff, upToTarget } = sel;
+      if (!diff || state.activeTab === "history") return [];
+      if (state.activeTab === "changes") {
+        if (state.changeFilter === "usernames") {
+          return diff.usernameChanges
+            .filter(c => passesHideFilters(c.id) && matchesSearch(c.id, c.from + " " + c.to))
+            .map(c => c.to);
+        }
+        return getFilteredTransitions(diff).map(tr => userDisplay(tr.id).u);
+      }
+      return getFilteredStateList(diff, upToTarget).map(item => item.user.u);
     };
 
     const getFilteredTransitions = diff => {
@@ -7497,6 +7758,32 @@
       actions.append(importBtn);
 
       if (sel.diff) {
+        if (state.activeTab !== "history") {
+          const copyBtn = doc.createElement("button");
+          copyBtn.type = "button";
+          copyBtn.className = "ft-btn";
+          copyBtn.textContent = "Listeyi Kopyala";
+          copyBtn.title = "Ge\u00e7erli sekmedeki filtrelenmi\u015f kullan\u0131c\u0131 adlar\u0131n\u0131 panoya kopyala";
+          copyBtn.addEventListener("click", async () => {
+            const names = [...new Set(collectCurrentUsernames(sel).filter(Boolean))];
+            if (!names.length) {
+              ftShowToast(doc, "Kopyalanacak hesap yok.");
+              return;
+            }
+            const text = names.join("\n");
+            try {
+              const clip = tab.navigator?.clipboard || (typeof navigator !== "undefined" ? navigator.clipboard : null);
+              if (clip?.writeText) {
+                await clip.writeText(text);
+                ftShowToast(doc, names.length + " kullan\u0131c\u0131 ad\u0131 panoya kopyaland\u0131.");
+                return;
+              }
+            } catch (ignored) {}
+            ftShowToast(doc, "Pano eri\u015fimi engellendi; CSV \u0130ndir kullanabilirsin.");
+          });
+          actions.append(copyBtn);
+        }
+
         const csvBtn = doc.createElement("button");
         csvBtn.type = "button";
         csvBtn.className = "ft-btn";
@@ -7564,8 +7851,8 @@
         yes.addEventListener("click", () => {
           state.resumeContext = {
             meta: info.meta,
-            followers: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), rankToken: ftRandomUuid(), done: false },
-            following: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), rankToken: ftRandomUuid(), done: false },
+            followers: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), emptyPages: 0, pageLimitHit: false, done: false },
+            following: { usersMap: new Map(), nextMaxId: null, page: 0, seenCursors: new Set(), emptyPages: 0, pageLimitHit: false, done: false },
           };
           runScan(true, true);
         });
