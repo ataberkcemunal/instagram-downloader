@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Instagram Downloader
-// @version      1.2.18
+// @version      1.2.19
 // @description  Adds download buttons to photos, videos, stories and profile pictures on Instagram.
 // @match        https://www.instagram.com/*
 // @grant        GM_getValue
@@ -4935,6 +4935,21 @@
       await ftKvSet(FT_PREFIX + "users:" + profileId, users);
     },
 
+    /* Adds looked-up follower counts (a number, or null when the account is gone) to the latest
+       stored records: f is the count, fa when it was asked for. */
+    async saveFollowerCounts(profileId, results, at = Date.now()) {
+      const users = await ftStore.getUsers(profileId);
+      for (const [id, followers] of results) {
+        if (!users[id]) continue;
+        const next = { ...users[id], fa: at };
+        if (typeof followers === "number") next.f = followers;
+        else delete next.f;
+        users[id] = next;
+      }
+      await ftStore.saveUsers(profileId, users);
+      return users;
+    },
+
     async getSnapshot(profileId, snapId) {
       return await ftKvGet(FT_PREFIX + "snap:" + profileId + ":" + snapId, null);
     },
@@ -5166,6 +5181,12 @@
               ...record,
               ...(uniqH.length ? { h: uniqH.slice(-20) } : {}),
             };
+            /* The newer follower count wins, whichever side it is on. */
+            if ((prev.fa || 0) > (record.fa || 0)) {
+              mergedUsers[uid].fa = prev.fa;
+              if (typeof prev.f === "number") mergedUsers[uid].f = prev.f;
+              else delete mergedUsers[uid].f;
+            }
           }
         }
         await ftStore.saveUsers(pid, mergedUsers);
@@ -6031,6 +6052,103 @@
       },
     };
     return controller;
+  }
+
+  /* Instagram's follower/following lists don't say how many followers each account has, so the
+     "large accounts" filter looks that up one account at a time, only when asked to, slower than
+     a list scan (these requests are limited more strictly), and keeps the answer for a while. */
+  const FT_LARGE_FOLLOWERS = 5000;
+  const FT_COUNT_MAX_AGE = 30 * 24 * 60 * 60 * 1000;
+  const FT_COUNT_SAVE_EVERY = 20;
+  const FT_COUNT_DELAYS = { fast: [900, 1500], balanced: [1800, 2800], safe: [3000, 4500] };
+
+  const ftNeedsFollowerCount = (record, now = Date.now()) => !!record && !(now - (record.fa || 0) < FT_COUNT_MAX_AGE);
+
+  function ftEstimateCountMinutes(total, speedKey) {
+    const speed = FT_SPEED_MODES[speedKey] || FT_SPEED_MODES.fast;
+    const middle = range => (range[0] + range[1]) / 2;
+    const ms = total * (middle(FT_COUNT_DELAYS[speed.key]) + 400) + Math.floor(total / speed.breatherEvery) * middle(speed.breatherRange);
+    return Math.max(1, Math.round(ms / 60000));
+  }
+
+  /* One account's follower count: { count }, { missing: true } (no such account any more),
+     { unreadable: true } (an answer without a count) or { errorKind }. */
+  async function ftFetchFollowerCount(id, username) {
+    const urls = ["/api/v1/users/" + encodeURIComponent(id) + "/info/"];
+    if (username) urls.push("/api/v1/users/web_profile_info/?username=" + encodeURIComponent(username));
+    for (const url of urls) {
+      const response = await fetch(url, { credentials: "same-origin", headers: ftApiHeaders() }).catch(() => null);
+      if (!response) return { errorKind: "server" };
+      const parsed = await ftParseApiResponse(response);
+      if (["auth", "rate_limit", "server"].includes(parsed.errorKind)) return { errorKind: parsed.errorKind };
+      if (parsed.status === 404) return { missing: true };
+      if (!parsed.ok) continue;
+      const user = parsed.data?.user || parsed.data?.data?.user;
+      /* A username may belong to someone else by now; the ID is what was asked for. */
+      if (!user || ![user.pk_id, user.pk, user.id].some(value => String(value) === String(id))) continue;
+      const count = user.follower_count ?? user.edge_followed_by?.count;
+      if (typeof count === "number") return { count };
+    }
+    return { unreadable: true };
+  }
+
+  /* Looks up the follower counts of targets ([{ id, username }]) one by one. save(results) gets
+     them in batches, and also when the run is cancelled or fails, so no answer is lost. */
+  async function ftLookUpFollowerCounts(targets, controller, save) {
+    let pending = new Map();
+    let done = 0;
+    let unreadable = 0;
+    let unreadableInRow = 0;
+    const flush = async () => {
+      if (!pending.size) return;
+      const batch = pending;
+      pending = new Map();
+      await save(batch);
+    };
+    try {
+      for (const { id, username } of targets) {
+        const progress = { phase: "counts", fetched: done, expected: targets.length, page: done + 1 };
+        let result = null;
+        for (let attempt = 0; ; attempt++) {
+          controller.assertSameAccount();
+          await controller.waitIfPaused(progress);
+          controller.notify({ ...progress, message: "Takip\u00e7i say\u0131lar\u0131 al\u0131n\u0131yor: " + done + " / " + targets.length + " (@" + username + ")" });
+          result = await ftFetchFollowerCount(id, username);
+          controller.assertSameAccount();
+          if (!result.errorKind) break;
+          if (result.errorKind === "auth") throw new Error("Instagram oturumu do\u011frulanamad\u0131. Giri\u015f yap\u0131p sayfay\u0131 yeniledikten sonra tekrar dene.");
+          const limited = result.errorKind === "rate_limit";
+          if (attempt >= controller.backoffSchedule.length) {
+            throw new Error((limited ? "Instagram h\u0131z s\u0131n\u0131r\u0131na tak\u0131ld\u0131." : "Instagram yan\u0131t vermedi.") + " Al\u0131nan say\u0131lar kaydedildi; kalanlar\u0131 daha sonra alabilirsin.");
+          }
+          if (limited) controller.delayRange = controller.delayRange.map(ms => Math.min(8000, ms * 2));
+          await controller.sleep(controller.backoffSchedule[attempt], progress, limited ? "Instagram h\u0131z s\u0131n\u0131r\u0131, yava\u015flat\u0131ld\u0131" : "Instagram yan\u0131t vermedi");
+        }
+        /* An answer without a count isn't stored, so it is asked again next time. Many in a row
+           mean Instagram changed its answers: going on would be pointless. */
+        if (result.unreadable) {
+          unreadable++;
+          if (++unreadableInRow >= 10) throw new Error("Instagram yan\u0131tlar\u0131nda takip\u00e7i say\u0131s\u0131 bulunamad\u0131; Instagram bir \u015fey de\u011fi\u015ftirmi\u015f olabilir.");
+        } else {
+          unreadableInRow = 0;
+          pending.set(id, typeof result.count === "number" ? result.count : null);
+        }
+        done++;
+        if (pending.size >= FT_COUNT_SAVE_EVERY) await flush();
+        if (done < targets.length) {
+          const after = { ...progress, fetched: done };
+          const [minDelay, maxDelay] = controller.delayRange;
+          await controller.sleep(minDelay + Math.random() * (maxDelay - minDelay), after);
+          if (controller.breatherEvery > 0 && done % controller.breatherEvery === 0) {
+            const [minPause, maxPause] = controller.breatherRange;
+            await controller.sleep(minPause + Math.random() * (maxPause - minPause), after, "H\u0131z s\u0131n\u0131r\u0131ndan ka\u00e7\u0131nmak i\u00e7in k\u0131sa mola");
+          }
+        }
+      }
+    } finally {
+      await flush();
+    }
+    return { done, unreadable };
   }
 
   async function ftFetchFriendshipList(userId, kind, expected, controller, state) {
@@ -7220,11 +7338,13 @@
       listFilter: "all",
       hideVerified: false,
       hidePrivate: false,
+      hideLarge: false,
       speed: ftGetSpeedMode().key,
       sortBy: "newFirst",
       search: "",
       shownLimit: FT_PAGE_LIMIT,
       scanning: false,
+      scanTitle: "",
       controller: null,
       scanProgress: null,
       resumeContext: null,
@@ -7327,6 +7447,7 @@
       state.pendingLargeConfirm = null;
       state.lastError = null;
       state.scanning = true;
+      state.scanTitle = "Tarama devam ediyor...";
       state.scanProgress = { phase: "meta", fetched: 0, expected: null, page: 0, message: "Profil bilgisi al\u0131n\u0131yor..." };
       render();
 
@@ -7403,6 +7524,40 @@
       }
     };
 
+    const runFollowerCounts = async () => {
+      if (state.scanning || !state.profile) return;
+      const targets = idsWithoutCount(getSelection()).map(id => ({ id, username: userDisplay(id).u }));
+      if (!targets.length) return;
+      const profileId = state.profile.id;
+      state.lastError = null;
+      state.scanning = true;
+      state.scanTitle = "Takip\u00e7i say\u0131lar\u0131 al\u0131n\u0131yor...";
+      state.scanProgress = { phase: "counts", fetched: 0, expected: targets.length, page: 0, message: "Haz\u0131rlan\u0131yor..." };
+      const controller = state.controller = ftCreateScanController(tab, info => {
+        state.scanProgress = info;
+        updateProgressBarOnly();
+      }, { speed: state.speed, delayRange: FT_COUNT_DELAYS[state.speed] });
+      render();
+      try {
+        const { done, unreadable } = await ftLookUpFollowerCounts(targets, controller, async results => {
+          state.users = await ftStore.saveFollowerCounts(profileId, results);
+        });
+        ftShowToast(doc, (done - unreadable) + " hesab\u0131n takip\u00e7i say\u0131s\u0131 kontrol edildi" + (unreadable ? ", " + unreadable + " hesab\u0131nki okunamad\u0131." : "."));
+      } catch (error) {
+        if (controller.cancelled) {
+          ftShowToast(doc, "Durduruldu; al\u0131nan say\u0131lar kaydedildi.");
+        } else {
+          state.lastError = error.message || "Takip\u00e7i say\u0131lar\u0131 al\u0131namad\u0131.";
+          ftShowToast(doc, state.lastError);
+        }
+      } finally {
+        state.scanning = false;
+        state.controller = null;
+        state.scanProgress = null;
+        if (!state.disposed) render();
+      }
+    };
+
     const updateProgressBarOnly = () => {
       const msgEl = doc.querySelector("[data-ft-prog-msg]");
       const fillEl = doc.querySelector("[data-ft-prog-fill]");
@@ -7428,6 +7583,7 @@
         n: rec?.n || "",
         p: !!rec?.p,
         v: !!rec?.v,
+        f: typeof rec?.f === "number" ? rec.f : null,
         h: Array.isArray(rec?.h) ? rec.h : [],
       };
     };
@@ -7480,6 +7636,12 @@
         pb.className = "ft-tag muted";
         pb.textContent = "Gizli";
         top.append(pb);
+      }
+      if (u.f !== null) {
+        const fb = doc.createElement("span");
+        fb.className = "ft-tag muted";
+        fb.textContent = u.f.toLocaleString("tr-TR") + " takip\u00e7i";
+        top.append(fb);
       }
       for (const b of badges) {
         const tag = doc.createElement("span");
@@ -7546,11 +7708,27 @@
     };
 
     const passesHideFilters = id => {
-      if (!state.hideVerified && !state.hidePrivate) return true;
+      if (!state.hideVerified && !state.hidePrivate && !state.hideLarge) return true;
       const u = userDisplay(id);
       if (state.hideVerified && u.v) return false;
       if (state.hidePrivate && u.p) return false;
+      if (state.hideLarge && u.f !== null && u.f >= FT_LARGE_FOLLOWERS) return false;
       return true;
+    };
+
+    /* The accounts in the list now showing whose follower count isn't known (or is old). */
+    const idsWithoutCount = ({ diff, upToTarget }) => {
+      if (!diff || state.activeTab === "history") return [];
+      let ids = [];
+      if (state.activeTab !== "changes") {
+        ids = getFilteredStateList(diff, upToTarget).map(item => item.id);
+      } else {
+        if (state.changeFilter !== "usernames") ids = getFilteredTransitions(diff).map(tr => tr.id);
+        if (state.changeFilter === "usernames" || state.changeFilter === "all") {
+          ids.push(...diff.usernameChanges.filter(c => passesHideFilters(c.id) && matchesSearch(c.id, c.from + " " + c.to)).map(c => c.id));
+        }
+      }
+      return [...new Set(ids)].filter(id => ftNeedsFollowerCount(state.users[id]));
     };
 
     const collectCurrentCsv = (sel) => {
@@ -7813,7 +7991,7 @@
         body.className = "ft-banner-body";
         const et = doc.createElement("div");
         et.className = "ft-banner-title";
-        et.textContent = "Tarama hatas\u0131";
+        et.textContent = "\u0130\u015flem tamamlanamad\u0131";
         const ed = doc.createElement("div");
         ed.className = "ft-banner-desc";
         ed.textContent = state.lastError;
@@ -7879,7 +8057,7 @@
         body.className = "ft-banner-body";
         const title = doc.createElement("div");
         title.className = "ft-banner-title";
-        title.textContent = "Tarama devam ediyor...";
+        title.textContent = state.scanTitle;
         const msg = doc.createElement("div");
         msg.className = "ft-banner-desc";
         msg.dataset.ftProgMsg = "1";
@@ -8381,10 +8559,12 @@
       chips.append(sep);
       let vCount = 0;
       let pCount = 0;
+      let lCount = 0;
       for (const id of sampleIds) {
         const u = userDisplay(id);
         if (u.v) vCount++;
         if (u.p) pCount++;
+        if (u.f !== null && u.f >= FT_LARGE_FOLLOWERS) lCount++;
       }
       const hideV = doc.createElement("button");
       hideV.type = "button";
@@ -8406,7 +8586,44 @@
         state.shownLimit = FT_PAGE_LIMIT;
         render();
       });
-      chips.append(hideV, hideP);
+      const hideL = doc.createElement("button");
+      hideL.type = "button";
+      hideL.className = "ft-chip hide-toggle" + (state.hideLarge ? " active" : "");
+      hideL.textContent = (state.hideLarge ? "\u2713 " : "") + "5 bin+ takip\u00e7ilileri gizle" + (lCount ? " (" + lCount + ")" : "");
+      hideL.title = "Takip\u00e7i say\u0131s\u0131 5.000 ve \u00fczeri olan hesaplar\u0131 gizler";
+      hideL.addEventListener("click", () => {
+        state.hideLarge = !state.hideLarge;
+        state.shownLimit = FT_PAGE_LIMIT;
+        render();
+      });
+      chips.append(hideV, hideP, hideL);
+    };
+
+    /* With "hide large accounts" on: how many accounts can't be judged yet, and a button that
+       looks them up. They stay in the list until their count is known. */
+    const appendCountBanner = (parent, sel) => {
+      if (!state.hideLarge || state.scanning) return;
+      const total = idsWithoutCount(sel).length;
+      if (!total) return;
+      const box = doc.createElement("div");
+      box.className = "ft-banner info";
+      const body = doc.createElement("div");
+      body.className = "ft-banner-body";
+      const title = doc.createElement("div");
+      title.className = "ft-banner-title";
+      title.textContent = total.toLocaleString("tr-TR") + " hesab\u0131n takip\u00e7i say\u0131s\u0131 bilinmiyor veya eski";
+      const desc = doc.createElement("div");
+      desc.className = "ft-banner-desc";
+      desc.textContent = "Say\u0131s\u0131 bilinmeyen hesaplar gizlenmez. Instagram say\u0131lar\u0131 tek tek verdi\u011fi i\u00e7in almak yakla\u015f\u0131k " +
+        ftEstimateCountMinutes(total, state.speed) + " dk s\u00fcrer; istedi\u011fin an durdurabilirsin, al\u0131nan say\u0131lar 30 g\u00fcn saklan\u0131r.";
+      body.append(title, desc);
+      const start = doc.createElement("button");
+      start.type = "button";
+      start.className = "ft-btn primary sm";
+      start.textContent = "Takip\u00e7i Say\u0131lar\u0131n\u0131 Al";
+      start.addEventListener("click", runFollowerCounts);
+      box.append(body, start);
+      parent.append(box);
     };
 
     const renderChangesTab = (parent, sel) => {
@@ -8451,6 +8668,7 @@
       }
       appendHideChips(chips, diff.transitions.map(tr => tr.id));
       parent.append(chips);
+      appendCountBanner(parent, sel);
       renderSearchToolbar(parent, { showSort: false });
 
       listMount = doc.createElement("div");
@@ -8588,6 +8806,7 @@
         : diff.curr.following;
       appendHideChips(chips, tabIds);
       parent.append(chips);
+      appendCountBanner(parent, sel);
       renderSearchToolbar(parent, { showSort: tabKey === "notFollowingBack" || tabKey === "notFollowedBack" || tabKey === "mutual" });
 
       listMount = doc.createElement("div");

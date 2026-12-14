@@ -34,7 +34,10 @@ highlights and profile pictures, at the largest size Instagram has.
   relationship transitions, including:
   - Accounts the profile follows who don't follow back (`Geri Takip Etmeyen`) and the reverse
     (`Profilin Etmedikleri`), with duration streaks, search, and combinable filters including
-    hiding verified (`Onaylıları gizle`) and private (`Gizlileri gizle`) accounts.
+    hiding verified (`Onaylıları gizle`), private (`Gizlileri gizle`) and large accounts
+    (`5 bin+ takipçilileri gizle`: 5,000 followers or more). Instagram's lists don't include
+    follower counts, so they are looked up one by one when you ask for it and kept for 30 days;
+    accounts whose count isn't known stay visible.
   - Per-scan alert for anyone newly entering the "not following back" list (split by unfollowed
     vs. newly followed).
   - Mutual breaks (`M → N`), where someone both unfollowed and stopped being followed at the
