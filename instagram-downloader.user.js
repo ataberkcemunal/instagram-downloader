@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Instagram Downloader
-// @version      1.2.20
+// @version      1.2.21
 // @description  Instagram’da fotoğraf, video, hikâye ve profil fotoğrafı indirme düğmeleri ve takip takibi.
 // @match        https://www.instagram.com/*
 // @grant        GM_getValue
@@ -42,6 +42,12 @@
  *                highlight, named after it, holding its uncropped cover and all its photos and
  *                videos at full resolution, each with open and download buttons (and first
  *                frame for videos). Like Posts, it works without the profile's tab.
+ *   Stories      Watch any accessible account's active stories in a standalone tab without
+ *                opening the selected story in Instagram’s player: on a
+ *                profile picture (bottom-center button on hover), on a story circle in the home
+ *                feed tray (top button on hover), on neighboring story preview cards on
+ *                /stories/ (top button on hover; pauses the active story first), or from
+ *                Tampermonkey's menu.
  *   Follows      On accessible profiles, a round button beside the following/followers counts
  *                (and in Tampermonkey's menu): opens a standalone tab that records follower
  *                and following snapshots per profile, compares any two snapshots across all
@@ -58,7 +64,8 @@
 (() => {
   "use strict";
 
-  const AUTO_START = true;
+  /* True in Tampermonkey, whether the loader reads this file or the built userscript runs. */
+  const AUTO_START = typeof GM_registerMenuCommand === "function";
   const APP_ID = "936619743392459";
   const HOST_TAG = "instagram-downloader";
 
@@ -878,14 +885,39 @@
     cover: ["M5 3.5h14A1.5 1.5 0 0 1 20.5 5v14a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19V5A1.5 1.5 0 0 1 5 3.5z", "M10 8.6v6.8l5.4-3.4z"],
     /* A box with an arrow leaving its top right corner: open in a new tab. */
     open: ["M11 4.5H6.5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V13", "M14.5 3.5h6v6", "m20.5 3.5-9 9"],
+    /* The gallery viewer: enlarge, previous, next and close. */
+    expand: ["M14 4h6v6", "m20 4-7 7", "M10 20H4v-6", "m4 20 7-7"],
+    previous: ["m15 4.5-7.5 7.5 7.5 7.5"],
+    next: ["m9 4.5 7.5 7.5-7.5 7.5"],
+    close: ["m5.5 5.5 13 13", "m18.5 5.5-13 13"],
     /* A bare arrow pointing up and right: the same, for the round All posts button. */
     arrow: ["M6.5 17.5 17.5 6.5", "M8.5 6.5h9v9"],
     /* A highlight circle: all highlights. */
     ring: ["M12 3.5a8.5 8.5 0 1 1 0 17 8.5 8.5 0 0 1 0-17z", "M12 7.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9z"],
+    /* An eye with a slash: watch stories without being seen. */
+    stealth: [
+      "M3.5 3.5 20.5 20.5",
+      "M9.9 9.9a3 3 0 0 0 4.2 4.2",
+      "M9.9 5.3C10.6 5.1 11.3 5 12 5c4.4 0 7.7 2.7 9.5 7a14 14 0 0 1-3.1 4.1",
+      "M6.5 6.8A14 14 0 0 0 2.5 12c1.8 4.3 5.1 7 9.5 7 1.6 0 3-.4 4.3-1",
+    ],
     /* Two people: follower and following tracker. */
     follows: ["M9.5 11a3.25 3.25 0 1 0 0-6.5 3.25 3.25 0 0 0 0 6.5z", "M3.5 19.5c.4-3 2.8-5 6-5s5.6 2 6 5", "M16 5.2a2.75 2.75 0 1 1 0 5.3", "M16.5 14.8c2.3.4 4 2 4.5 4.7"],
+    /* A film frame with a play sign: Reels. */
+    reels: ["M8 3.5h8A4.5 4.5 0 0 1 20.5 8v8a4.5 4.5 0 0 1-4.5 4.5H8A4.5 4.5 0 0 1 3.5 16V8A4.5 4.5 0 0 1 8 3.5z", "M3.5 8.5h17", "m8 3.5 3 5", "m13.5 3.5 3 5", "M10 11.7v5l4.3-2.5z"],
     busy: ["M12 3a9 9 0 1 0 9 9"],
+    back: ["M20 12H4", "m11 5-7 7 7 7"],
+    external: ["M14 4h6v6", "M20 4 10 14", "M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5"],
+    history: ["M3 4v6h6", "M3 10a9 9 0 1 1 2 8", "M12 7v5l3 2"],
+    search: ["M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0", "M15 15l6 6"],
+    chevron: ["M6 9l6 6 6-6"],
+    verified: ["M12 2l3 2 4 .5.5 4L22 12l-2.5 3.5-.5 4-4 .5-3 2-3-2-4-.5-.5-4L2 12l2.5-3.5.5-4L9 4z", "M8 12l3 3 5-6"],
+    lock: ["M5 10h14v11H5z", "M8 10V7a4 4 0 0 1 8 0v3", "M12 14v3"],
     done: ["m5 12.5 4.5 4.5L19 7"],
+    /* The theme modes: a sun, a moon, and a circle whose right half the styles fill. */
+    light: ["M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8", "M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"],
+    dark: ["M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11"],
+    auto: ["M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18", "M12 3a9 9 0 0 1 0 18z"],
   };
 
   function icon(doc, name) {
@@ -906,7 +938,9 @@
     "transition:opacity .15s,background .15s,transform .1s}",
     "button:active{transform:scale(.88)}",
     /* Downloaded already: Instagram's red, as a liked heart. */
-    "button.downloaded{color:#ff3040}",
+    "button.downloaded{color:#ff3040;position:relative}",
+    "button.downloaded:not(.busy):after{content:'✓';position:absolute;right:0;bottom:0;display:grid;place-items:center;width:13px;height:13px;border-radius:50%;font:bold 10px sans-serif;background:#047857;color:white}",
+    "@media(prefers-reduced-motion:reduce){button,button svg,.bar{transition:none!important;animation:none!important}}",
     "button:focus-visible{outline:2px solid currentColor;outline-offset:2px}",
     "svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}",
     "button.busy svg{animation:spin .8s linear infinite}",
@@ -952,20 +986,28 @@
        media (data-hover, set by startButtons) or a button has keyboard focus. */
     ":host([data-hover-only]) .bar{opacity:0;pointer-events:none;transition:opacity .15s}",
     ":host([data-hover-only][data-hover]) .bar,:host([data-hover-only]) .bar:has(:focus-visible,.carousel-menu:not([hidden])){opacity:1;pointer-events:auto}",
+    ":host([data-hover-only]) .bar.story-preview,:host([data-hover-only]) .bar.avatar-bottom{transition:none}",
     ".bar.story{right:10px;top:50%;transform:translateY(-50%)}",
-    ".bar.avatar-left{left:var(--dx,0px);bottom:var(--db,0px)}",
-    ".bar.avatar-right{right:var(--dr,0px);bottom:var(--db,0px)}",
+    ".bar.story-preview{left:50%;top:calc(12px + var(--dy,0px));transform:translateX(-50%)}",
+    /* Keep the three 40px circles apart even on small profile pictures. */
+    ".bar.avatar-left,.bar.avatar-right{--spread:min(0px,50% - 56px);bottom:var(--db,0px)}",
+    ".bar.avatar-left{left:calc(var(--dx,0px) + var(--spread))}",
+    ".bar.avatar-bottom{left:50%;bottom:calc(var(--db,0px) - 6px);transform:translate(-50%,50%)}",
+    ".bar.avatar-right{right:calc(var(--dr,0px) + var(--spread))}",
+    ".bar.stealth-top{left:50%;top:-6px;transform:translate(-50%,-50%)}",
     /* A highlight's circle: one small button centred on its bottom edge, half below it, so the
        cover stays in sight. */
     ".bar.highlight{left:50%;bottom:0;transform:translate(-50%,50%);padding:2px}",
-    ".bar.highlight button{width:28px;height:28px}",
-    ".bar.highlight svg{width:16px;height:16px}",
+    ".bar.story-circle{padding:2px}",
+    ".bar.story-circle button,.bar.highlight button{width:28px;height:28px}",
+    ".bar.story-circle svg,.bar.highlight svg{width:16px;height:16px}",
     ".bar.tab{position:static}",
     ".bar.profile button{width:30px;height:30px}",
     ".bar.profile svg{width:17px;height:17px}",
     "button{width:34px;height:34px;border-radius:999px}",
     "button:hover{background:rgba(255,255,255,.16)}",
     "svg{width:19px;height:19px;stroke-width:1.9}",
+    "@media(pointer:coarse){.bar.tab button,.bar.post button{width:40px;height:40px}}",
   ].join("");
 
   /* A button that runs an action. While a returned promise is pending a spinner shows, then a
@@ -1142,12 +1184,43 @@
 
   const extensionFromUrl = url => (pathOf(url)?.match(/\.(jpe?g|png|webp|gif|heic)$/i)?.[1] || "jpg").toLowerCase().replace("jpeg", "jpg");
 
+  /* Clicking the image zooms to full size (twice the size for small photos) keeping the clicked
+     point under the pointer; clicking again fits it. box: the flex container holding the image;
+     scroller: what scrolls while it is zoomed, box itself or the page. */
+  function zoomOnClick(image, box, scroller, fitStyle) {
+    let zoomed = false;
+    image.addEventListener("click", event => {
+      const rect = image.getBoundingClientRect();
+      const ratioX = (event.clientX - rect.left) / rect.width;
+      const ratioY = (event.clientY - rect.top) / rect.height;
+      zoomed = !zoomed;
+      if (!zoomed) {
+        box.style.alignItems = box.style.justifyContent = "center";
+        image.style.cssText = fitStyle;
+        return;
+      }
+      const width = Math.max(image.naturalWidth, rect.width * 2);
+      /* margin:auto in the flex box keeps a zoomed photo that still fits the window centred (a
+         small photo stayed where it was instead of jumping to the top), while one larger than the
+         window starts at the edge and can be scrolled to every side; centring it with
+         justify-content would cut off its top and left. */
+      box.style.alignItems = box.style.justifyContent = "flex-start";
+      image.style.cssText = "flex:none;margin:auto;max-width:none;max-height:none;cursor:zoom-out;width:" + width + "px";
+      const zoomedRect = image.getBoundingClientRect();
+      const origin = box === scroller ? box.getBoundingClientRect() : { left: 0, top: 0 };
+      scroller.scrollLeft = ratioX * zoomedRect.width - (event.clientX - origin.left);
+      scroller.scrollTop = ratioY * zoomedRect.height - (event.clientY - origin.top);
+    });
+  }
+
+  /* Gallery names already include the publication time and any slide number. */
+  const tabFileBase = (base, fromGallery) => fromGallery ? base : base + " " + fileStamp();
+
   /* Shows a photo or frame in the tab, from a blob or, when the file couldn't be fetched, from
-     its address. The button or S saves it. Clicking zooms to full size (twice the size for small
-     photos) keeping the clicked point under the pointer; clicking again fits it. */
-  function showImage(tab, { blob, url }, namePrefix) {
+     its address. The button or S saves it; clicking zooms. */
+  function showImage(tab, { blob, url }, namePrefix, fromGallery) {
     if (tab.closed) return;
-    const name = namePrefix + " " + fileStamp() + "." + (blob ? extensionOf(blob.type) : extensionFromUrl(url));
+    const name = tabFileBase(namePrefix, fromGallery) + "." + (blob ? extensionOf(blob.type) : extensionFromUrl(url));
     const doc = tab.document;
     prepareTab(doc, name);
     const image = doc.createElement("img");
@@ -1156,29 +1229,7 @@
     image.style.cssText = fitStyle;
     doc.body.append(image);
 
-    let zoomed = false;
-    image.addEventListener("click", event => {
-      const rect = image.getBoundingClientRect();
-      const ratioX = (event.clientX - rect.left) / rect.width;
-      const ratioY = (event.clientY - rect.top) / rect.height;
-      zoomed = !zoomed;
-      if (!zoomed) {
-        doc.body.style.alignItems = doc.body.style.justifyContent = "center";
-        image.style.cssText = fitStyle;
-        return;
-      }
-      const width = Math.max(image.naturalWidth, rect.width * 2);
-      /* margin:auto in the flex body keeps a zoomed photo that still fits the window centred (a
-         small photo stayed where it was instead of jumping to the top), while one larger than the
-         window starts at the edge and can be scrolled to every side; centring it with
-         justify-content would cut off its top and left. */
-      doc.body.style.alignItems = doc.body.style.justifyContent = "flex-start";
-      image.style.cssText = "flex:none;margin:auto;max-width:none;max-height:none;cursor:zoom-out;width:" + width + "px";
-      const zoomedRect = image.getBoundingClientRect();
-      const scroller = doc.scrollingElement;
-      scroller.scrollLeft = ratioX * zoomedRect.width - event.clientX;
-      scroller.scrollTop = ratioY * zoomedRect.height - event.clientY;
-    });
+    zoomOnClick(image, doc.body, doc.scrollingElement, fitStyle);
 
     const save = async () => {
       const file = blob || await fetchBlob(url).catch(() => {
@@ -1193,10 +1244,10 @@
 
   /* Fetches a photo and shows it; if it can't be fetched, it is shown from its address. The tab
      never navigates to the file itself, which some files would turn into a download. */
-  function showImageUrl(tab, url, namePrefix) {
+  function showImageUrl(tab, url, namePrefix, fromGallery) {
     fetchBlob(url)
-      .then(blob => showImage(tab, { blob }, namePrefix))
-      .catch(() => showImage(tab, { url }, namePrefix));
+      .then(blob => showImage(tab, { blob }, namePrefix, fromGallery))
+      .catch(() => showImage(tab, { url }, namePrefix, fromGallery));
   }
 
   /* Captures a video's first frame as a PNG at the video's own resolution, waiting for the video
@@ -1263,8 +1314,8 @@
      Instagram's full-size cover image. */
   function showVideo(tab, url, base, source) {
     if (tab.closed) return;
-    const stamp = fileStamp();
-    const name = base + " " + stamp + ".mp4";
+    const stem = tabFileBase(base, source.fromGallery);
+    const name = stem + ".mp4";
     const doc = tab.document;
     prepareTab(doc, name);
 
@@ -1334,7 +1385,7 @@
         throw new Error("Video indirilemedi. Videoya sağ tıklayıp \"Videoyu farklı kaydet\"i seç.");
       });
       saveBlob(tab, file.video, name);
-      if (file.audio) saveBlob(tab, file.audio, base + " " + stamp + " ses.m4a");
+      if (file.audio) saveBlob(tab, file.audio, stem + " ses.m4a");
     };
     const saveFrame = () => {
       const attempts = [
@@ -1344,7 +1395,7 @@
       ];
       return attempts.reduce((previous, attempt) => previous.catch(attempt), Promise.reject())
         .catch(() => { throw new Error("İlk kare alınamadı."); })
-        .then(blob => saveBlob(tab, blob, base + " " + stamp + " ilk kare." + extensionOf(blob.type)));
+        .then(blob => saveBlob(tab, blob, stem + " ilk kare." + extensionOf(blob.type)));
     };
 
     /* The first frame only for stories (source.story). */
@@ -1845,8 +1896,11 @@
       try {
         data = response ? JSON.parse(await response.text()) : null;
       } catch (error) {}
-      const connection = data?.data?.[query.root];
+      const root = data?.data?.[query.root];
+      const connection = query.field ? root?.[query.field] : root;
       if (connection?.edges) return connection;
+      /* An account that was found but has no such list. */
+      if (query.field && root && !connection && !data.errors) return { edges: [] };
       const status = response?.status || 0;
       if (attempt < 2 && (status === 429 || status >= 500)) {
         await waitIn(tab, 10000 * (attempt + 1));
@@ -1999,7 +2053,11 @@
     "body{margin:0;background:var(--g-bg);color:var(--g-text);font:14px -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}",
     "main{max-width:1600px;margin:0 auto;padding:28px 28px 80px}",
     "h1{margin:0 0 4px;font-size:22px;font-weight:600;color:var(--g-strong)}",
-    ".ft-btn{margin-left:12px;padding:6px 12px;border:1px solid var(--g-line);border-radius:999px;background:var(--g-btn);color:var(--g-text);font:600 12px/1.2 inherit;font-family:inherit;cursor:pointer;vertical-align:middle}",
+    ".ft-btn{margin-left:12px;padding:6px 12px;border:1px solid var(--g-line);border-radius:999px;background:var(--g-btn);color:var(--g-text);font-family:inherit;font-size:12px;font-weight:600;line-height:1.2;font-family:inherit;cursor:pointer;vertical-align:middle}",
+    ".ft-btn svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}",
+    "[data-ft-theme-btn='auto'] path:last-child{fill:currentColor}",
+    "[data-ft-theme-btn]{display:inline-grid;place-items:center;width:34px;height:34px;padding:0}",
+    "[data-ft-theme-btn] span{display:none}",
     ".ft-btn:hover{border-color:var(--g-muted)}",
     "h1 a{margin-left:12px;font-size:14px;color:var(--g-link);text-decoration:none;white-space:nowrap}",
     "h1 a:hover{text-decoration:underline}",
@@ -2012,14 +2070,28 @@
     ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px;align-items:start}",
     ".tile{position:relative;border-radius:10px;overflow:hidden;background:var(--g-tile)}",
     ".tile img,.tile video{display:block;width:100%;height:auto;background:var(--g-tile)}",
-    ".tile img{cursor:zoom-in}",
-    ".tile instagram-downloader{position:absolute;inset:0;pointer-events:none;opacity:0;transition:opacity .15s}",
+    ".tile img,.tile video{cursor:zoom-in}",
+    ".tile.video img,.tile.video video{cursor:pointer}",
+    /* Show the host immediately so the bar samples the same backdrop throughout hover. */
+    ".tile instagram-downloader{position:absolute;inset:0;pointer-events:none;opacity:0}",
     ".tile:hover instagram-downloader,.tile:has(:focus-visible) instagram-downloader{opacity:1}",
     ".label{position:absolute;right:8px;top:8px;padding:2px 8px;border-radius:999px;background:rgba(0,0,0,.55);color:#fff;font-size:12px;pointer-events:none}",
+    ".label.besties{background:#047857}",
+    ".story-lookup{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:-10px 0 22px}",
+    ".story-lookup input{flex:0 1 320px;min-width:200px;padding:7px 14px;border:1px solid var(--g-line);border-radius:999px;background:var(--g-btn);color:var(--g-strong);font:13px -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;outline:none}",
+    ".story-lookup input:focus{border-color:var(--g-link)}",
+    ".story-lookup .ft-btn{margin-left:0}",
+    ".story-lookup .ft-btn:disabled{opacity:.6;cursor:wait}",
     ".info{padding:6px 10px 8px;color:var(--g-muted);font-size:12px;display:flex;justify-content:space-between;gap:8px}",
     ".note{color:var(--g-muted);padding:8px 0}",
-    ".filter{display:inline-flex;align-items:center;gap:6px;margin:-12px 0 24px;color:var(--g-text);cursor:pointer;user-select:none}",
-    "main.only-multi .post.single{display:none}",
+    ".filters{display:flex;flex-wrap:wrap;gap:8px 22px;margin:-12px 0 24px}",
+    ".filter{display:inline-flex;align-items:center;gap:6px;color:var(--g-text);cursor:pointer;user-select:none}",
+    ".filter svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}",
+    "main.only-multi .post.single,main.no-reels .post.reel{display:none}",
+    /* A video: a play sign over its cover. */
+    ".tile.video::after{content:'';position:absolute;left:50%;top:50%;width:52px;height:52px;margin:-26px;border-radius:50%;pointer-events:none;",
+    "background:rgba(0,0,0,.55) url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M9 6.5v11l9-5.5z' fill='white'/%3E%3C/svg%3E\") center/28px no-repeat}",
+    ".tile.loading::after{opacity:.45}",
     /* Posts: a dense grid of cards, each as many cells wide as it has photos (set by layoutPosts);
        every photo in a 4:5 box like Instagram's grid, shown whole. */
     ".posts{--cell:190px;display:grid;grid-template-columns:repeat(var(--columns,4),minmax(0,1fr));grid-auto-flow:row dense;gap:14px}",
@@ -2036,39 +2108,73 @@
     ".post .info{display:none}",
     ".titles{min-width:0}",
     ".count{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:70vw}",
+    ".post-head,.head{flex-wrap:wrap}.post details{font-size:13px;overflow-wrap:anywhere;margin-top:8px;white-space:pre-wrap}",
+    ".post summary{color:var(--g-link);cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+    ".filters{gap:8px}.filter{box-sizing:border-box;border:1px solid var(--g-line);border-radius:10px;padding:7px 12px;font-size:13px;font-weight:600;min-height:36px;background:var(--g-btn);transition:background .15s}",
+    ".filter:has(:checked){color:var(--g-count);background:var(--g-multi);border-color:var(--g-multi-line)}.filter input{accent-color:var(--g-link);margin:0}",
+    "summary:focus-visible,.filter:focus-within,.ft-btn:focus-visible{outline:2px solid var(--g-link);outline-offset:2px}",
+    ".tile .tile-actions{display:none}.tile [hidden]{display:none!important}",
+    "@media(hover:none),(pointer:coarse){.tile .tile-actions{display:block;position:absolute;bottom:6px;right:6px;width:42px;height:42px;margin:0;color:white;background:#111c;border:0;border-radius:50%;font-size:18px}",
+    ".tile:not(.show-actions) instagram-downloader:not(:has(:focus-visible)){visibility:hidden}.tile.show-actions instagram-downloader{opacity:1}.tile.show-actions .label{display:none}.ft-btn,.filter{min-height:42px}}",
+    "@media(max-width:767px){main{padding:16px 12px 56px}h1,h2{overflow-wrap:anywhere}h1{font-size:20px}.grid{grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:8px}",
+    ".story-lookup input{min-width:0;max-width:100%;font-size:16px}.head{gap:8px}.posts{gap:8px}.status{line-height:1.45}}",
+    "@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}",
   ].join("");
 
-  /* One photo or video in a gallery tab (highlights or posts), at its full resolution, with open
-     and download buttons on hover. Clicking a photo opens it in its own tab, where it can be zoomed. */
-  function mediaTile(tab, media, name, label, { withCover = false, story = false } = {}) {
+  /* One photo or video in a gallery tab (highlights or posts), at its full resolution, with enlarge
+     and download buttons on hover. Enlarging, or clicking it, shows it in the viewer.
+     A video whose address isn't known yet comes with media.load, which fills in the address and
+     the details; it runs once, when the video is first shown in the viewer or saved. */
+  function mediaTile(tab, media, name, label, { withCover = false, story = false, besties = false } = {}) {
     const doc = tab.document;
     const tile = doc.createElement("div");
     tile.className = "tile";
+    const isVideo = !!(media.video || media.load);
     let element;
-    if (media.video) {
-      element = doc.createElement("video");
-      element.controls = true;
-      element.preload = "none";
-      element.playsInline = true;
-      if (media.image) element.poster = media.image;
-      element.src = media.video;
-    } else {
+    let loading = null;
+    const ready = () => {
+      if (media.video || !media.load) return Promise.resolve();
+      if (!loading) {
+        tile.classList.add("loading");
+        loading = media.load().then(() => {
+          name = media.name || name;
+        }).catch(error => {
+          loading = null;
+          throw error;
+        }).finally(() => tile.classList.remove("loading"));
+      }
+      return loading;
+    };
+    /* A video shows its cover here and plays in the viewer; without a cover, its first frame. */
+    if (isVideo) tile.classList.add("video");
+    if (media.image) {
       element = doc.createElement("img");
       element.loading = "lazy";
       element.decoding = "async";
+      element.alt = media.alt || media.details?.text || label || name;
       element.src = media.image;
-      element.addEventListener("click", () => openOne());
+    } else {
+      element = doc.createElement("video");
+      element.preload = "metadata";
+      element.muted = true;
+      element.src = media.video || "";
     }
+    element.addEventListener("click", () => openViewer(tab, tile));
     if (media.width && media.height) element.style.aspectRatio = media.width + " / " + media.height;
     tile.append(element);
 
-    const openOne = () => {
+    const openInTab = () => {
       const opened = openLoadingTab(tab);
       if (!opened) return;
-      if (media.video) showVideo(opened, media.video, name, { cover: media.image, story });
-      else showImageUrl(opened, media.image, name);
+      if (!isVideo) showImageUrl(opened, media.image, name, true);
+      else if (media.video) showVideo(opened, media.video, name, { cover: media.image, story, fromGallery: true });
+      else ready().then(() => showVideo(opened, media.video, name, { cover: media.image, story, fromGallery: true }), error => {
+        if (!opened.closed) opened.close();
+        tab.alert(error.message);
+      });
     };
     const save = async () => {
+      await ready();
       if (media.video) return saveBlob(tab, await fetchBlob(media.video), name + ".mp4");
       const blob = await fetchBlob(media.image);
       saveBlob(tab, blob, name + "." + extensionOf(blob.type));
@@ -2105,26 +2211,44 @@
       const blob = await fetchBlob(media.image);
       saveBlob(tab, blob, name + " kapak." + extensionOf(blob.type));
     };
-    const host = makeHost(tab, PILL_CSS, [["post", [
-      ["open", "Yeni sekmede aç", openOne],
-      ...(media.video && story ? [["frame", "İlk kareyi fotoğraf olarak indir", saveFrame]] : []),
-      ...(media.video && media.image && withCover ? [["cover", "Kapağı indir", saveCover]] : []),
-      ["download", media.video ? "Videoyu indir" : "Fotoğrafı indir", save, media.key ? {
-        key: () => media.key, story: () => story, details: () => media.details ? { ...media.details, picture: media.image } : null,
-      } : null],
-    ]]]);
+    const extraButtons = [
+      ...(isVideo && story ? [["frame", "İlk kareyi fotoğraf olarak indir", saveFrame]] : []),
+      ...(isVideo && media.image && withCover ? [["cover", "Kapağı indir", saveCover]] : []),
+    ];
+    const downloadButton = ["download", isVideo ? "Videoyu indir" : "Fotoğrafı indir", save, media.key ? {
+      /* The object itself, not a copy: media.load may still add the caption to it. */
+      key: () => media.key, story: () => story, details: () => media.details ? Object.assign(media.details, { picture: media.image }) : null,
+    } : null];
+    const host = makeHost(tab, PILL_CSS, [["post", [["expand", "Büyüt", () => openViewer(tab, tile)], ...extraButtons, downloadButton]]]);
+    /* What the viewer needs to show this tile; the download button comes first there. */
+    tile.view = { media, isVideo, label, ready, buttons: [downloadButton, ...extraButtons, ["open", "Yeni sekmede aç", openInTab]] };
     tile.append(host);
+    if (tab.matchMedia?.("(hover:none), (pointer:coarse)").matches) {
+      const actions = doc.createElement("button");
+      actions.className = "tile-actions";
+      actions.type = "button";
+      actions.setAttribute("aria-label", "Medya işlemleri");
+      actions.setAttribute("aria-expanded", "false");
+      actions.textContent = "•••";
+      actions.addEventListener("click", () => {
+        const open = tile.classList.toggle("show-actions");
+        actions.setAttribute("aria-expanded", String(open));
+        actions.textContent = open ? "×" : "•••";
+      });
+      tile.append(actions);
+    }
 
     if (label) {
       const badge = doc.createElement("span");
-      badge.className = "label";
+      badge.className = besties ? "label besties" : "label";
       badge.textContent = label;
       tile.append(badge);
     }
     const info = doc.createElement("div");
     info.className = "info";
     const when = doc.createElement("span");
-    when.textContent = media.taken ? media.taken.toLocaleString("tr-TR") : "";
+    when.textContent = media.whenText || (media.taken ? media.taken.toLocaleString("tr-TR") : "");
+    if (media.whenText && media.taken) when.title = media.taken.toLocaleString("tr-TR");
     const size = doc.createElement("span");
     size.textContent = media.width && media.height ? media.width + "×" + media.height : "";
     info.append(when, size);
@@ -2132,6 +2256,334 @@
     if (size.textContent) tile.title = size.textContent;
     if (when.textContent || size.textContent) tile.append(info);
     return tile;
+  }
+
+  /* ---------- The viewer of the galleries ---------- */
+
+  const VIEWER_CSS = [
+    /* The gallery is still scrolled from here (scrollIntoView), just not by hand. */
+    "html:has(>body>.viewer){overflow:hidden}",
+    ".viewer{position:fixed;inset:0;box-sizing:border-box;width:100vw;height:100vh;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;",
+    "background:#0c0c0c;color:#ddd;font:14px -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;outline:none;overflow:hidden}",
+    ".viewer[open]{display:grid;grid-template:auto minmax(0,1fr) auto/minmax(0,1fr)}",
+    ".viewer-head{display:flex;align-items:center;gap:12px;min-height:34px;padding:10px 14px 10px 18px}",
+    ".viewer-title{color:#fff;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:45%}",
+    ".viewer-count{flex:none;padding:1px 8px;border-radius:999px;background:rgba(138,180,248,.18);color:#a8c7fa;font-size:12px;font-weight:600}",
+    ".viewer-text{flex:1;min-width:0;color:#999;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+    ".viewer-head a{flex:none;color:#8ab4f8;text-decoration:none}",
+    ".viewer-head a:hover{text-decoration:underline}",
+    ".viewer [hidden]{display:none!important}",
+    ".viewer-stage{grid-area:2/1;display:flex;align-items:center;justify-content:center;min-height:0;overflow:auto;overscroll-behavior:contain}",
+    ".viewer-stage img,.viewer-stage video{display:block;max-width:100%;max-height:100%;object-fit:contain}",
+    ".viewer-foot{display:flex;justify-content:center;min-height:40px;padding:12px}",
+    ".viewer button{all:unset;box-sizing:border-box;flex:none;display:grid;place-items:center;width:34px;height:34px;border-radius:50%;color:#fff;cursor:pointer}",
+    ".viewer button:hover{background:rgba(255,255,255,.16)}",
+    ".viewer button:focus-visible{outline:2px solid #fff;outline-offset:2px}",
+    ".viewer svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}",
+    ".viewer .viewer-nav{grid-area:2/1;align-self:center;z-index:1;width:44px;height:44px;margin:0 14px;background:rgba(40,40,40,.7)}",
+    ".viewer .viewer-nav:hover{background:rgba(80,80,80,.85)}",
+    ".viewer-head{flex-wrap:wrap}.viewer .viewer-help{border:1px solid #555}.viewer-details{position:absolute;top:56px;right:14px;z-index:3;width:min(400px,calc(100% - 28px));max-height:55vh;box-sizing:border-box;overflow:auto;padding:16px;background:#242424;box-shadow:0 6px 32px #0008;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:12px;line-height:1.5}",
+    ".viewer-warning{flex-basis:100%;font-size:13px;color:#fcd38a}",
+    "@media(max-width:767px){.viewer-head{padding:8px;gap:6px}.viewer-text{order:4;flex:1 1 100%}.viewer-title{max-width:35%}.viewer-head a{font-size:13px;margin-left:auto}.viewer .viewer-nav{margin:0 5px}.viewer button{width:42px;height:42px}.viewer-details{top:100px}}",
+    ".viewer-note{grid-area:2/1;place-self:end center;z-index:1;margin:0 16px 12px;padding:6px 14px;border-radius:999px;background:rgba(0,0,0,.72);color:#fff;pointer-events:none}",
+  ].join("");
+
+  /* A Reel's video is only asked for once it has been shown this long, so leafing past many
+     doesn't flood Instagram with requests. */
+  const VIEWER_LOAD_DELAY = 400;
+
+  /* Where a move leads: the tile's index, or -1 if there is none. groups: the post or highlight
+     each tile belongs to, in order; move: "next" and "previous" for one photo or video on or back,
+     "nextGroup" and "previousGroup" for the first one of the post or highlight after or before. */
+  function viewerTarget(groups, at, move) {
+    if (move === "next") return at + 1 < groups.length ? at + 1 : -1;
+    if (move === "previous") return at - 1;
+    if (move === "nextGroup") return groups.findIndex((group, index) => index > at && group !== groups[at]);
+    const last = groups.indexOf(groups[at]) - 1;
+    return last < 0 ? -1 : groups.indexOf(groups[last]);
+  }
+
+  const VIEWER_KEYS = { ArrowRight: "next", ArrowLeft: "previous", ArrowDown: "nextGroup", ArrowUp: "previousGroup" };
+
+  function updateViewerLink(link, media) {
+    const url = media.storyLink ?? media.details?.link;
+    link.hidden = !url;
+    if (url) link.href = url;
+    else link.removeAttribute("href");
+  }
+
+  /* Shows a tile's photo or video over the gallery, large. The arrow keys and the buttons at the
+     sides lead through every tile the gallery shows (those a filter hides are skipped), and the
+     gallery scrolls along behind, which also makes it load more posts. */
+  function openViewer(tab, firstTile) {
+    const doc = tab.document;
+    if (doc.querySelector(".viewer")) return;
+    /* A dialog restores the focused control on close, even after Escape. Keep that return
+       path for keyboard users only, so a pointer click never leaves a ring on Expand. */
+    const expandOf = item => item.querySelector(HOST_TAG)?.shadowRoot?.querySelector("button");
+    const opener = expandOf(firstTile);
+    const keyboardOpen = opener?.matches(":focus-visible");
+    if (!keyboardOpen) opener?.blur();
+    const main = doc.querySelector("main");
+    const make = (tag, className) => {
+      const element = doc.createElement(tag);
+      element.className = className;
+      return element;
+    };
+    const makeNav = (className, iconName, label, action) => {
+      const button = make("button", className);
+      button.type = "button";
+      button.title = label;
+      button.setAttribute("aria-label", label);
+      button.append(icon(doc, iconName));
+      button.addEventListener("click", action);
+      return button;
+    };
+
+    const viewer = make("dialog", "viewer");
+    viewer.setAttribute("aria-label", "Görüntüleyici");
+    viewer.tabIndex = -1;
+    const head = make("div", "viewer-head");
+    const title = make("span", "viewer-title");
+    const count = make("span", "viewer-count");
+    const text = make("span", "viewer-text");
+    const link = make("a", "");
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.textContent = "Instagram'da aç ↗";
+    const help = make("button", "viewer-help");
+    help.type = "button";
+    help.textContent = "?";
+    help.setAttribute("aria-label", "Açıklama ve klavye kısayolları");
+    help.title = "Açıklama ve kısayollar";
+    const details = make("div", "viewer-details");
+    details.hidden = true;
+    details.tabIndex = 0;
+    help.setAttribute("aria-expanded", "false");
+    help.addEventListener("click", () => {
+      details.hidden = !details.hidden;
+      help.setAttribute("aria-expanded", String(!details.hidden));
+    });
+    const warning = make("span", "viewer-warning");
+    warning.textContent = "Instagram’da açarsan görüldü bilgisi gönderilebilir.";
+    head.append(title, count, text, link, help, details, makeNav("", "close", "Kapat (Esc)", () => close()), warning);
+    const stage = make("div", "viewer-stage");
+    const previous = makeNav("viewer-nav", "previous", "Önceki (←)", () => go("previous"));
+    const next = makeNav("viewer-nav", "next", "Sonraki (→)", () => go("next"));
+    previous.style.justifySelf = "start";
+    next.style.justifySelf = "end";
+    const note = make("div", "viewer-note");
+    note.setAttribute("role", "status");
+    const foot = make("div", "viewer-foot");
+    viewer.append(head, stage, previous, next, note, foot);
+
+    let tile = null;
+    let video = null;
+    let buttons = [];
+    let loadTimer = 0;
+    /* A move past the last tile while the gallery still loads: made once there is a tile. */
+    let waiting = null;
+    /* The sound chosen on one video holds for the next ones. */
+    let sound = { volume: 1, muted: false };
+
+    const groupOf = item => item.closest("article, section");
+    let tiles, groups;
+    const indexTiles = () => {
+      tiles = [...main.querySelectorAll(".tile")].filter(item => item.getClientRects().length);
+      groups = tiles.map(groupOf);
+    };
+    indexTiles();
+    const targetOf = move => tiles[viewerTarget(groups, tiles.indexOf(tile), move)] || null;
+    const say = message => {
+      note.textContent = message;
+      note.hidden = !message;
+    };
+
+    /* The parts that change as the gallery goes on loading. */
+    const update = () => {
+      const group = groupOf(tile);
+      const siblings = [...group.querySelectorAll(".tile")];
+      title.textContent = group.querySelector("h2, .date").textContent;
+      count.textContent = (siblings.indexOf(tile) + 1) + " / " + siblings.length;
+      count.hidden = siblings.length < 2;
+      const { media, label } = tile.view;
+      text.textContent = group.matches("article") ? media.details?.text || ""
+        : media.whenText || (media.taken ? media.taken.toLocaleString("tr-TR") : label);
+      text.title = group.matches("article") ? media.details?.text || ""
+        : media.taken ? media.taken.toLocaleString("tr-TR") : label;
+      updateViewerLink(link, media);
+      warning.hidden = !media.storyLink;
+      details.textContent = (text.textContent ? text.textContent + "\n\n" : "") +
+        "← →  Önceki / sonraki\n↑ ↓  Önceki / sonraki grup\nS  İndir" +
+        (tile.view.isVideo ? "\nBoşluk  Oynat / duraklat" : "") +
+        (tile.view.buttons.some(([key]) => key === "frame") ? "\nF  İlk kareyi indir" : "") + "\nEsc  Kapat";
+      previous.hidden = !targetOf("previous");
+      next.hidden = !targetOf("next") && !main.dataset.loading;
+    };
+
+    const stopVideo = () => {
+      tab.clearTimeout(loadTimer);
+      if (!video) return;
+      const old = video;
+      video = null;
+      old.pause();
+      old.removeAttribute("src");
+      old.load();
+    };
+
+    const showVideoOf = view => {
+      const player = doc.createElement("video");
+      video = player;
+      player.playsInline = true;
+      if (view.media.image) player.poster = view.media.image;
+      player.volume = sound.volume;
+      player.muted = sound.muted;
+      player.addEventListener("volumechange", () => { sound = { volume: player.volume, muted: player.muted }; });
+      stage.replaceChildren(player);
+      const play = () => {
+        player.controls = true;
+        player.src = view.media.video;
+        player.addEventListener("error", () => {
+          if (video === player) say("Bu video burada oynatılamıyor ama yine de indirilebilir.");
+        });
+        player.play().catch(() => {});
+      };
+      if (view.media.video) {
+        play();
+        return;
+      }
+      say("Video yükleniyor…");
+      loadTimer = tab.setTimeout(() => view.ready().then(() => {
+        if (video !== player) return;
+        say("");
+        update();
+        play();
+      }, error => {
+        if (video === player) say(error.message);
+      }), VIEWER_LOAD_DELAY);
+    };
+
+    const show = item => {
+      stopVideo();
+      waiting = null;
+      tile = item;
+      const { view } = tile;
+      say("");
+      stage.style.cssText = "";
+      stage.scrollTo(0, 0);
+      if (view.isVideo) showVideoOf(view);
+      else {
+        const image = doc.createElement("img");
+        image.alt = view.media.alt || view.media.details?.text || view.label || "Galeri fotoğrafı";
+        image.src = view.media.image;
+        image.style.cssText = "cursor:zoom-in";
+        zoomOnClick(image, stage, stage, "cursor:zoom-in");
+        stage.replaceChildren(image);
+      }
+      const hadFocus = foot.contains(doc.activeElement);
+      const host = makeHost(tab, PILL_CSS, [["tab", view.buttons]]);
+      foot.replaceChildren(host);
+      buttons = [...host.shadowRoot.querySelectorAll("button")];
+      /* The keys S and F press the buttons, so they show progress as if clicked. */
+      buttons.forEach((button, index) => { button.viewerIcon = view.buttons[index][0]; });
+      update();
+      if (hadFocus || doc.activeElement?.hidden) viewer.focus();
+      tile.scrollIntoView({ block: "center" });
+      for (const move of ["next", "previous"]) {
+        const media = targetOf(move)?.view.media;
+        if (media?.image) new tab.Image().src = media.image;
+      }
+    };
+
+    const go = move => {
+      const target = targetOf(move);
+      if (target) show(target);
+      else if (main.dataset.loading && move.startsWith("next")) {
+        waiting = move;
+        say("Devamı yükleniyor…");
+      }
+    };
+
+    const press = iconName => buttons.find(button => button.viewerIcon === iconName)?.click();
+    const onKeyDown = event => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+      const onButton = event.composedPath()[0].matches?.("button, a");
+      if (key === " ") {
+        if (onButton) return;
+        if (video?.controls && !event.repeat) {
+          if (video.paused) video.play().catch(() => {});
+          else video.pause();
+        }
+      } else if (VIEWER_KEYS[key]) go(VIEWER_KEYS[key]);
+      else if (key === "Escape") {
+        /* In full screen the browser leaves full screen first. */
+        if (doc.fullscreenElement) return;
+        if (!details.hidden) {
+          event.preventDefault();
+          help.click();
+          help.focus();
+          return;
+        }
+        close();
+      }
+      else if (key === "s" || key === "f") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!event.repeat) press(key === "s" ? "download" : "frame");
+        return;
+      } else if (!["PageUp", "PageDown", "Home", "End"].includes(key)) return;
+      /* Neither the gallery behind nor the video's own controls act on these keys. */
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    tab.addEventListener("keydown", onKeyDown, true);
+
+    /* A click on a button leaves the focus where it was, so Space still plays the video. */
+    viewer.addEventListener("mousedown", event => {
+      if (event.composedPath()[0].closest?.("button")) event.preventDefault();
+    });
+    stage.addEventListener("click", event => {
+      if (event.target === stage) close();
+    });
+
+    const observer = new tab.MutationObserver(records => {
+      if (records.some(record => record.type === "childList" && record.target !== tile || record.attributeName === "class" && record.target === main)) indexTiles();
+      if (waiting && targetOf(waiting)) go(waiting);
+      else {
+        if (waiting && !main.dataset.loading) {
+          waiting = null;
+          say("");
+        }
+        update();
+      }
+    });
+    observer.observe(main, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-loading", "class"] });
+
+    /* All at once: the dialog's own close event can come late, and until then the viewer would
+       stay in the page and keep the next one from opening. */
+    const close = () => {
+      if (!viewer.isConnected) return;
+      stopVideo();
+      observer.disconnect();
+      tab.removeEventListener("keydown", onKeyDown, true);
+      viewer.close();
+      viewer.remove();
+      tile.scrollIntoView({ block: "nearest" });
+      if (keyboardOpen) expandOf(tile)?.focus({ preventScroll: true });
+    };
+    /* Closed by the browser, as with the back gesture on a phone. */
+    viewer.addEventListener("cancel", event => {
+      event.preventDefault();
+      close();
+    });
+    viewer.addEventListener("close", close);
+
+    doc.body.append(viewer);
+    viewer.showModal();
+    /* Or the first button would have the focus, and Space would press it. */
+    viewer.focus();
+    show(firstTile);
   }
 
   /* ---------- Gallery tabs: shared parts ---------- */
@@ -2146,17 +2598,20 @@
   const onGalleryPath = () => typeof location !== "undefined" && /^\/(?:ajax\/bz|robots\.txt)$/.test(location.pathname);
   function openGalleryPage(kind, username) {
     ftSyncInstagramTheme();
-    if (!window.open(GALLERY_PAGE + kind + "/" + username, "_blank")) alert(POPUPS_BLOCKED);
+    const path = username ? kind + "/" + username : kind;
+    if (!window.open(GALLERY_PAGE + path, "_blank")) alert(POPUPS_BLOCKED);
   }
 
-  /* The gallery or tracker this tab's address asks for: { kind: "posts" | "highlights" | "follows",
+  /* The gallery or tracker this tab's address asks for: { kind: "posts" | "reels" | "highlights" | "stories" | "follows",
      username }, or null. */
   function galleryOfPage() {
     if (!onGalleryPath()) return null;
     const full = location.hash;
-    const [, kind, username] = full.match(/^#instagram-downloader\/(posts|highlights)\/([A-Za-z0-9._]+)$/) || [];
+    const [, kind, username] = full.match(/^#instagram-downloader\/(posts|reels|highlights)\/([A-Za-z0-9._]+)\/?$/) || [];
     if (kind) return { kind, username };
-    const followsMatch = full.match(/^#instagram-downloader\/follows(?:\/(id:\d+|[A-Za-z0-9._]+))?$/);
+    const storiesMatch = full.match(/^#instagram-downloader\/stories(?:\/([A-Za-z0-9._]+))?\/?$/);
+    if (storiesMatch) return { kind: "stories", username: storiesMatch[1] || null };
+    const followsMatch = full.match(/^#instagram-downloader\/follows(?:\/(id:\d+|[A-Za-z0-9._]+))?\/?$/);
     if (followsMatch) return { kind: "follows", username: followsMatch[1] || null };
     return null;
   }
@@ -2168,44 +2623,75 @@
         window.__ftHashBound = true;
         window.addEventListener("hashchange", () => {
           const next = galleryOfPage();
-          if (next?.kind === "follows") showFollowTracker(window, next.username);
+          if (next?.kind !== "follows") return;
+          if (window.__ftMayLeave && !window.__ftMayLeave()) {
+            history.replaceState(history.state, "", window.__ftProfileHash);
+            return;
+          }
+          showFollowTracker(window, next.username);
         });
       }
       showFollowTracker(window, username);
       return;
     }
-    const shown = kind === "posts" ? showAllPosts(window, username)
-      : showAllHighlights(window, username, savedCircles(username));
-    shown.catch(error => reportInTab(window, error, kind === "posts" ? "Gönderiler yüklenemedi." : "Öne çıkanlar yüklenemedi."));
+    if (kind === "stories") {
+      if (!window.__igStoriesHashBound) {
+        window.__igStoriesHashBound = true;
+        window.addEventListener("hashchange", () => {
+          const next = galleryOfPage();
+          if (next?.kind === "stories") {
+            showSecretStories(window, next.username).catch(error => reportInTab(window, error, "Hikâyeler yüklenemedi."));
+          }
+        });
+      }
+      showSecretStories(window, username).catch(error => reportInTab(window, error, "Hikâyeler yüklenemedi."));
+      return;
+    }
+    const shown = kind === "highlights" ? showAllHighlights(window, username, savedCircles(username))
+      : showAllPosts(window, username, kind);
+    shown.catch(error => reportInTab(window, error, kind === "highlights" ? "Öne çıkanlar yüklenemedi." : "Gönderiler yüklenemedi."));
   }
 
   /* Turns a loading tab into an empty gallery page with a heading (whose content it is, base, then
      what it holds), a link to the profile and a status line. */
   function galleryPage(tab, username, base, what) {
     const doc = tab.document;
-    doc.title = username + " · " + what;
+    ftPrepareViewport(doc);
+    doc.querySelector(".viewer")?.close?.();
+    doc.title = username ? username + " · " + what : what;
     doc.body.removeAttribute("style");
     doc.body.textContent = "";
-    const style = doc.createElement("style");
-    style.textContent = GALLERY_CSS;
-    doc.head.append(style);
+    let style = doc.head.querySelector("style[data-ig-gallery]");
+    if (!style) {
+      style = doc.createElement("style");
+      style.setAttribute("data-ig-gallery", "");
+      doc.head.append(style);
+    }
+    style.textContent = GALLERY_CSS + VIEWER_CSS;
     ftApplyTheme(doc);
-    ftBindThemeLiveSync(tab);
+    tab.__igThemeSyncStop?.();
+    tab.__igThemeSyncStop = ftBindThemeLiveSync(tab);
     const main = doc.createElement("main");
+    /* Until everything is loaded or loading has failed (reportInTab); the viewer looks at it. */
+    main.dataset.loading = "true";
     const h1 = doc.createElement("h1");
-    h1.textContent = base + " · " + what;
-    const profile = doc.createElement("a");
-    profile.href = "https://www.instagram.com/" + username + "/";
-    profile.target = "_blank";
-    profile.rel = "noopener";
-    profile.title = "Profili Instagram'da aç";
-    profile.textContent = "Profil ↗";
-    h1.append(profile, ftMakeThemeButton(doc));
+    h1.textContent = username ? base + " · " + what : what;
+    if (username) {
+      const profile = doc.createElement("a");
+      profile.href = "https://www.instagram.com/" + username + "/";
+      profile.target = "_blank";
+      profile.rel = "noopener";
+      profile.title = "Profili Instagram'da aç";
+      profile.textContent = "Profil ↗";
+      h1.append(profile);
+    }
+    h1.append(ftMakeThemeButton(doc));
     const status = doc.createElement("div");
     status.className = "status";
+    status.setAttribute("role", "status");
     main.append(h1, status);
     doc.body.append(main);
-    return { doc, main, status };
+    return { doc, main, h1, status };
   }
 
   /* A section of a gallery: a heading that stays at the top while scrolling (an optional round
@@ -2259,6 +2745,7 @@
   function reportInTab(tab, error, fallback) {
     console.error("[Instagram Downloader]", error);
     if (tab.closed) return;
+    delete tab.document.querySelector("main")?.dataset.loading;
     const status = tab.document.querySelector(".status");
     if (status) status.textContent = error.message || fallback;
     else tab.document.body.textContent = error.message || fallback;
@@ -2339,6 +2826,24 @@
     });
 
     let stories = 0;
+    const fill = async (entry, node) => {
+      stories += fillHighlightSection(tab, entry, node, base);
+      const coverName = base + " öne çıkan" + (cleanName(node.title) ? " " + cleanName(node.title) : "") + " kapak";
+      const fallback = node.cover_media?.cropped_image_version?.url || null;
+      const coverUrl = (await highlightCoverUrl(entry.id, entry.picture || fallback)) || fallback;
+      if (coverUrl && !tab.closed) entry.grid.prepend(mediaTile(tab, { image: coverUrl }, coverName, "Kapak"));
+    };
+    const retry = entry => {
+      entry.count.textContent = "Yüklenemedi. ";
+      entry.count.append(ftButton(doc, "Tekrar dene", async () => {
+        entry.count.textContent = "Yükleniyor…";
+        const nodes = await fetchHighlightReels([entry.id], tab).catch(() => []);
+        const node = nodes.find(item => item.id === "highlight:" + entry.id);
+        if (!node) return retry(entry);
+        await fill(entry, node);
+        if (!main.dataset.loading) status.textContent = sections.length + " öne çıkan · " + stories + " hikâye";
+      }, "ft-btn"));
+    };
     for (let start = 0; start < sections.length; start += HIGHLIGHTS_PER_REQUEST) {
       if (tab.closed) return;
       const batch = sections.slice(start, start + HIGHLIGHTS_PER_REQUEST);
@@ -2348,26 +2853,19 @@
       try {
         nodes = await fetchHighlightReels(batch.map(entry => entry.id), tab);
       } catch (error) {
-        for (const entry of sections.slice(start)) entry.count.textContent = "Yüklenmedi";
+        for (const entry of sections.slice(start)) retry(entry);
         throw error;
       }
       for (const entry of batch) {
         const node = nodes.find(reel => reel.id === "highlight:" + entry.id);
-        if (!node) {
-          entry.count.textContent = "Bu öne çıkan yüklenemedi.";
-          continue;
-        }
-        stories += fillHighlightSection(tab, entry, node, base);
-        /* The uncropped cover comes from the highlight's own page: one more request each. */
-        const coverName = base + " öne çıkan" + (cleanName(node.title) ? " " + cleanName(node.title) : "") + " kapak";
-        const fallback = node.cover_media?.cropped_image_version?.url || null;
-        const coverUrl = (await highlightCoverUrl(entry.id, entry.picture || fallback)) || fallback;
-        if (coverUrl && !tab.closed) entry.grid.prepend(mediaTile(tab, { image: coverUrl }, coverName, "Kapak"));
+        if (!node) retry(entry);
+        else await fill(entry, node);
       }
       if (start + HIGHLIGHTS_PER_REQUEST < sections.length) await waitIn(tab, HIGHLIGHTS_PAUSE);
     }
+    delete main.dataset.loading;
     status.textContent = sections.length + " öne çıkan · " + stories +
-      " hikâye. Fotoğrafı açmak için tıkla; indirme düğmeleri için üzerine gel.";
+      " hikâye. Büyütmek veya oynatmak için tıkla, ok tuşlarıyla gezin; indirmek için üzerine gel veya dokunmatik ekranda ••• düğmesini kullan.";
   }
 
   /* Fills a highlight's section with its stories and a button that downloads them all. Returns
@@ -2382,7 +2880,7 @@
     const tiles = items.map(item => {
       const media = storyMedia(item);
       /* Named after when the story was posted; stories posted in the same second get a number. */
-      let name = prefix + " " + (media.taken ? fileStamp(media.taken) : item.pk);
+      let name = prefix + " " + fileStamp(media.taken || new Date());
       const repeat = (used.get(name) || 0) + 1;
       used.set(name, repeat);
       if (repeat > 1) name += " " + repeat;
@@ -2394,6 +2892,425 @@
     entry.grid.append(...tiles);
     if (tiles.length) addDownloadAll(tab, entry, "Bu öne çıkanın kapağını ve tüm hikâyelerini indir");
     return items.length;
+  }
+
+  /* ---------- Secret stories in one tab ---------- */
+
+  /* Extracts a valid Instagram username from a plain handle, @handle, profile URL or story URL.
+     Highlight URLs and reserved paths return null. */
+  function parseStoryUsername(raw) {
+    let text = String(raw || "").trim();
+    if (!text) return null;
+    if (/^(?:https?:\/\/)?(?:www\.|m\.)?instagram\.com\//i.test(text)) {
+      try {
+        const url = new URL(/^https?:\/\//i.test(text) ? text : "https://" + text);
+        const path = url.pathname;
+        if (/^\/stories\/highlights\//i.test(path)) return null;
+        const story = path.match(/^\/stories\/([A-Za-z0-9._]{1,30})(?:\/|$)/);
+        if (story) text = story[1];
+        else {
+          const profile = path.match(/^\/([A-Za-z0-9._]{1,30})(?:\/|$)/);
+          text = profile ? profile[1] : "";
+        }
+      } catch (error) {
+        return null;
+      }
+    }
+    text = text.replace(/^@+/, "").trim();
+    if (!/^[A-Za-z0-9._]{1,30}$/.test(text) || RESERVED_PATHS.includes(text.toLowerCase())) return null;
+    return text;
+  }
+
+  /* Relative age plus clock time for active stories ("3 sa önce · 19:42"). */
+  function formatStoryTime(taken, now = Date.now()) {
+    if (!taken) return "";
+    const diffSec = Math.max(0, Math.floor((now - taken.getTime()) / 1000));
+    const diffMin = Math.floor(diffSec / 60);
+    const diffHour = Math.floor(diffMin / 60);
+    if (diffHour >= 24) return taken.toLocaleString("tr-TR");
+    const pad = n => String(n).padStart(2, "0");
+    const clock = pad(taken.getHours()) + ":" + pad(taken.getMinutes());
+    const rel = diffMin < 1 ? "Az önce" : diffMin < 60 ? diffMin + " dk önce" : diffHour + " sa önce";
+    return rel + " · " + clock;
+  }
+
+  /* Whether a list of story items holds at least one photo or video. */
+  function hasStoryMediaItems(items) {
+    return Array.isArray(items) && items.some(item => item && typeof item === "object" &&
+      (item.image_versions2?.candidates?.length || item.video_versions?.length || item.video_dash_manifest));
+  }
+
+  /* Picks the matching active user story reel (never a highlight) from a list of reel objects. */
+  function pickUserStoryReel(reels, username, userId) {
+    const id = userId ? String(userId) : "";
+    const uname = username ? String(username).toLowerCase() : "";
+    for (const reel of reels || []) {
+      if (!reel || typeof reel !== "object" || !hasStoryMediaItems(reel.items)) continue;
+      if (String(reel.id || "").startsWith("highlight:")) continue;
+      const reelUserId = String(reel.user?.pk ?? reel.user?.id ?? "");
+      const reelUsername = String(reel.user?.username || "").toLowerCase();
+      const idMatch = !!id && (String(reel.id || "") === id || reelUserId === id);
+      const nameMatch = !!uname && reelUsername === uname;
+      if (idMatch || nameMatch) return reel;
+    }
+    return null;
+  }
+
+  /* Extracts an active user story reel from raw SSR HTML (<script type="application/json">) without
+     executing scripts or opening Instagram's story player. */
+  function extractStoryReelFromHtml(html, username, userId) {
+    let found = null;
+    let sawStoriesPayload = false;
+    const scriptRe = /<script\b[^>]*type=["']application\/json["'][^>]*>([\s\S]*?)<\/script>/gi;
+    let match;
+    while (!found && (match = scriptRe.exec(html))) {
+      const body = match[1];
+      if (!body || (!body.includes("reels_media") && !body.includes("image_versions2") && !body.includes("video_versions"))) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(body);
+      } catch (error) {
+        continue;
+      }
+      const seen = new Set();
+      const walk = (value, depth) => {
+        if (found || !value || typeof value !== "object" || depth > 60 || seen.has(value) || seen.size > 20000) return;
+        seen.add(value);
+        if (Array.isArray(value)) {
+          for (const item of value) walk(item, depth + 1);
+          return;
+        }
+        if (value.xdt_api__v1__feed__reels_media && typeof value.xdt_api__v1__feed__reels_media === "object") {
+          sawStoriesPayload = true;
+          const list = value.xdt_api__v1__feed__reels_media.reels_media;
+          if (Array.isArray(list)) {
+            found = pickUserStoryReel(list, username, userId);
+            if (found) return;
+          }
+        }
+        if (Array.isArray(value.xdt_api__v1__feed__reels_media__connection?.edges)) {
+          sawStoriesPayload = true;
+          const list = value.xdt_api__v1__feed__reels_media__connection.edges.map(edge => edge?.node).filter(Boolean);
+          found = pickUserStoryReel(list, username, userId);
+          if (found) return;
+        }
+        if (Array.isArray(value.reels_media)) {
+          sawStoriesPayload = true;
+          found = pickUserStoryReel(value.reels_media, username, userId);
+          if (found) return;
+        }
+        if (Array.isArray(value.items)) {
+          found = pickUserStoryReel([value], username, userId);
+          if (found) return;
+        }
+        for (const key in value) walk(value[key], depth + 1);
+      };
+      walk(parsed, 0);
+    }
+    return { reel: found, sawStoriesPayload };
+  }
+
+  /* Reads a user's active stories using strictly read-only endpoints (never calls Instagram's story
+     viewer or any seen mutation): GraphQL reels_media connection -> REST feed/reels_media ->
+     raw HTML text of /stories/<username>/. */
+  async function fetchUserStories(username, user, tab) {
+    if (user?.is_private && !user.followed_by_viewer) {
+      const viewer = await ftEnsureViewerId().catch(() => null);
+      if (!viewer || String(user.id) !== String(viewer)) {
+        return { restricted: true, reel: null, items: [], source: "private" };
+      }
+    }
+    let gotEmptyAnswer = false;
+    let lastError = null;
+
+    if (user?.id) {
+      try {
+        const connection = await graphqlConnection(HIGHLIGHTS_QUERY, {
+          initial_reel_id: String(user.id),
+          reel_ids: [String(user.id)],
+          first: 1,
+          __relay_internal__pv__PolarisCommunityNoteStoriesLabelEnabledrelayprovider: true,
+        }, "bu profilin hikâyelerini", tab);
+        const nodes = (connection.edges || []).map(edge => edge?.node).filter(Boolean);
+        const reel = pickUserStoryReel(nodes, username, user.id);
+        if (reel) return { restricted: false, reel, items: reel.items, source: "graphql" };
+        gotEmptyAnswer = true;
+      } catch (error) {
+        if (/çok fazla istek|429/i.test(error?.message || "")) throw error;
+        lastError = error;
+      }
+    }
+
+    if (user?.id) {
+      try {
+        const response = await fetch("/api/v1/feed/reels_media/?reel_ids=" + encodeURIComponent(String(user.id)), {
+          credentials: "same-origin",
+          headers: ftApiHeaders(),
+        });
+        ftRememberWwwClaim(response);
+        if (response.status === 429) {
+          throw new Error("Instagram çok fazla istek nedeniyle bir süre yanıt vermiyor. Birkaç dakika sonra yeniden dene.");
+        }
+        if (response.ok) {
+          let data = null;
+          try {
+            data = JSON.parse((await response.text()).replace(/^for \(;;\);/, ""));
+          } catch (ignored) {}
+          if (data && data.status !== "fail") {
+            const list = [];
+            if (data.reels && typeof data.reels === "object") list.push(...Object.values(data.reels));
+            if (Array.isArray(data.reels_media)) list.push(...data.reels_media);
+            const reel = pickUserStoryReel(list, username, user.id);
+            if (reel) return { restricted: false, reel, items: reel.items, source: "rest" };
+            if (data.reels || Array.isArray(data.reels_media)) gotEmptyAnswer = true;
+          }
+        }
+      } catch (error) {
+        if (/çok fazla istek|429/i.test(error?.message || "")) throw error;
+        lastError = error;
+      }
+    }
+
+    try {
+      const response = await fetch("/stories/" + encodeURIComponent(username) + "/", {
+        credentials: "include",
+        headers: { Accept: "text/html,application/xhtml+xml" },
+      });
+      if (response.status === 429) {
+        throw new Error("Instagram çok fazla istek nedeniyle bir süre yanıt vermiyor. Birkaç dakika sonra yeniden dene.");
+      }
+      const finalPath = response.url ? pathOf(response.url) || "" : "";
+      if (/^\/accounts\/login\b/i.test(finalPath)) {
+        throw new Error("Instagram oturumu okunamadı. Sayfayı yenileyip yeniden dene.");
+      }
+      if (finalPath && !/^\/stories\//i.test(finalPath)) {
+        return { restricted: false, reel: null, items: [], source: "page-redirect" };
+      }
+      if (response.ok) {
+        const html = await response.text();
+        const { reel, sawStoriesPayload } = extractStoryReelFromHtml(html, username, user?.id || null);
+        if (reel) return { restricted: false, reel, items: reel.items, source: "page" };
+        if (sawStoriesPayload) gotEmptyAnswer = true;
+      }
+    } catch (error) {
+      if (/çok fazla istek|429|oturumu okunamadı/i.test(error?.message || "")) throw error;
+      lastError = error;
+    }
+
+    if (gotEmptyAnswer) return { restricted: false, reel: null, items: [], source: "empty" };
+    throw lastError || new Error(user ? "Instagram bu profilin hikâyelerini vermedi." : "Bu profil bulunamadı veya Instagram hikâye verisini vermedi.");
+  }
+
+  /* The username in the current /stories/<username>/... address (excluding highlights), or null. */
+  const storyPageUsername = () => {
+    const match = location.pathname.match(/^\/stories\/(?!highlights\/)([A-Za-z0-9._]{1,30})(?:\/|$)/);
+    return match ? parseStoryUsername(match[1]) : null;
+  };
+
+  /* Pauses Instagram's active story viewer if it is currently playing, so opening a neighbor's
+     story in a stealth tab won't let the background tab auto-advance into it and mark it seen. */
+  const PAUSE_LABEL = /^(pause|duraklat|pausar|mettre en pause|pausieren|metti in pausa|pauzeren|wstrzymaj|приостановить|一時停止|일시 중지)$/i;
+  function pauseActiveStory() {
+    for (const node of document.querySelectorAll('svg[aria-label], button[aria-label], [role="button"][aria-label]')) {
+      if (!PAUSE_LABEL.test((node.getAttribute("aria-label") || "").trim())) continue;
+      if (!isShown(node, false)) continue;
+      const button = node.closest('button, [role="button"]') || node;
+      button.click();
+      return true;
+    }
+    return false;
+  }
+
+  /* Opens a standalone tab for watching a profile's active stories without marking them seen. */
+  function openSecretStories(username) {
+    const clean = parseStoryUsername(username);
+    if (AUTO_START) {
+      openGalleryPage("stories", clean || "");
+      return;
+    }
+    const target = clean || parseStoryUsername(prompt("Hikâyelerini gizli izlemek istediğin kullanıcı adı:", "") || "");
+    if (!target) return;
+    const tab = openLoadingTab();
+    if (!tab) return;
+    showLoading(tab, true);
+    showSecretStories(tab, target).catch(error => reportInTab(tab, error, "Hikâyeler yüklenemedi."));
+  }
+
+  /* Renders the standalone anonymous story viewer tab. When username is null, shows a lookup form
+     for entering any handle or profile/story URL. */
+  async function showSecretStories(tab, username, { fresh = false } = {}) {
+    const clean = parseStoryUsername(username);
+    const runId = (tab.__igStoriesRun = (tab.__igStoriesRun || 0) + 1);
+    const stale = () => tab.closed || tab.__igStoriesRun !== runId;
+    const { doc, main, h1, status } = galleryPage(tab, clean, clean || "", clean ? "Hikâyeler (Gizli)" : "Hikâyeleri Gizli İzle");
+
+    const form = doc.createElement("form");
+    form.className = "story-lookup";
+    const input = doc.createElement("input");
+    input.type = "text";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.placeholder = clean ? "Başka kullanıcı adı veya bağlantı…" : "Kullanıcı adı (@ olmadan) veya profil/hikâye bağlantısı";
+    input.setAttribute("aria-label", "Kullanıcı adı veya bağlantı");
+    const submit = doc.createElement("button");
+    submit.type = "submit";
+    submit.className = "ft-btn";
+    submit.textContent = "Gizli İzle";
+    form.append(input, submit);
+    if (clean) {
+      const refresh = doc.createElement("button");
+      refresh.type = "button";
+      refresh.className = "ft-btn";
+      refresh.textContent = "Yenile";
+      refresh.addEventListener("click", () => {
+        showSecretStories(tab, clean, { fresh: true }).catch(error => {
+          if (!stale()) reportInTab(tab, error, "Hikâyeler yüklenemedi.");
+        });
+      });
+      form.append(refresh);
+    }
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      const next = parseStoryUsername(input.value);
+      if (!next) {
+        status.textContent = "Geçerli bir Instagram kullanıcı adı veya profil/hikâye bağlantısı gir.";
+        input.focus();
+        return;
+      }
+      if (AUTO_START && onGalleryPath()) {
+        const targetHash = "#instagram-downloader/stories/" + next;
+        if (tab.location.hash === targetHash) {
+          showSecretStories(tab, next, { fresh: true }).catch(error => reportInTab(tab, error, "Hikâyeler yüklenemedi."));
+        } else {
+          tab.location.hash = targetHash;
+        }
+      } else {
+        showSecretStories(tab, next, { fresh: true }).catch(error => reportInTab(tab, error, "Hikâyeler yüklenemedi."));
+      }
+    });
+    status.after(form);
+
+    if (!clean) {
+      delete main.dataset.loading;
+      status.textContent = "Instagram'ın hikâye oynatıcısı açılmaz; karşı tarafa görüldü bilgisi gönderilmez. Açık hesaplar ve takip ettiğin gizli hesaplar için çalışır.";
+      input.focus();
+      return;
+    }
+
+    status.textContent = "Hikâyeler gizlice yükleniyor…";
+    if (fresh) {
+      profileInfos.delete(clean);
+      profilePages.delete(clean);
+    }
+    const user = await profileInfo(clean).catch(() => null);
+    if (stale()) return;
+
+    let result;
+    try {
+      result = await fetchUserStories(clean, user, tab);
+    } catch (error) {
+      if (!stale()) reportInTab(tab, error, "Hikâyeler yüklenemedi.");
+      return;
+    }
+    if (stale()) return;
+
+    const ownerUser = user || result.reel?.user || null;
+    const base = await fileBase(clean, ownerUser ? { user: ownerUser } : null);
+    if (stale()) return;
+    if (h1.firstChild?.nodeType === 3) h1.firstChild.textContent = base + " · Hikâyeler (Gizli)";
+
+    if (result.restricted) {
+      delete main.dataset.loading;
+      status.textContent = "Bu gizli bir hesap; hikâyelerini görmek için takip ediyor olman gerekir.";
+      return;
+    }
+
+    const items = result.items || [];
+    if (!items.length) {
+      delete main.dataset.loading;
+      status.textContent = "Bu profilin şu an aktif hikâyesi yok.";
+      return;
+    }
+
+    const hasBesties = items.some(item => item?.audience === "besties");
+    const picture = ownerUser?.hd_profile_pic_url_info?.url || ownerUser?.profile_pic_url_hd || ownerUser?.profile_pic_url || null;
+    const entry = gallerySection(doc, main, {
+      picture,
+      title: base,
+      sub: items.length + " aktif hikâye" + (hasBesties ? " · Yakın Arkadaşlar dâhil" : ""),
+    });
+
+    const used = new Map();
+    const tiles = items.map(item => {
+      const media = storyMedia(item);
+      media.whenText = formatStoryTime(media.taken);
+      /* Prefer the exact string ID when a numeric pk has lost precision. An empty override
+         hides the viewer link if the specific story cannot be identified. */
+      const pk = [item.pk, item.id].filter(value => typeof value === "string" || Number.isSafeInteger(value))
+        .map(value => String(value).split("_")[0]).find(value => /^[1-9]\d*$/.test(value));
+      media.storyLink = pk ? "https://www.instagram.com/stories/" + clean + "/" + pk + "/" : "";
+      const isBesties = item?.audience === "besties";
+      if (!media.video && (item?.media_type === 2 || item?.video_dash_manifest)) {
+        media.load = async () => {
+          const loaded = /^\d+$/.test(pk) ? (await fetchMediaInfo(pk))[0] : null;
+          const resolved = loaded && storyMedia(loaded);
+          const url = resolved?.video || (item.video_dash_manifest ? bestDashUrl(item.video_dash_manifest) : null);
+          if (!url) throw new Error("Bu hikâyenin videosu yüklenemedi.");
+          media.video = url;
+          if (!media.image && resolved?.image) media.image = resolved.image;
+        };
+      }
+      const isVideo = !!(media.video || media.load);
+      let name = base + " hikâye " + fileStamp(media.taken || new Date());
+      const repeat = (used.get(name) || 0) + 1;
+      used.set(name, repeat);
+      if (repeat > 1) name += " " + repeat;
+      /* Download history keeps the profile link, independent of the viewer action. */
+      const details = {
+        owner: ownerUser?.username || clean,
+        name: ownerUser?.full_name || "",
+        text: isBesties ? "Aktif hikâye · Yakın Arkadaşlar" : "Aktif hikâye",
+        kind: isVideo ? "Hikâye videosu" : "Hikâye fotoğrafı",
+        link: "https://www.instagram.com/" + clean + "/",
+      };
+      const label = isVideo ? (isBesties ? "Video · Yakın Arkadaşlar" : "Video") : (isBesties ? "Yakın Arkadaşlar" : "");
+      return mediaTile(tab, { ...media, details }, name, label, { story: true, besties: isBesties });
+    });
+    entry.grid.append(...tiles);
+
+    if (tiles.length > 1) {
+      const downloadAll = doc.createElement("button");
+      downloadAll.type = "button";
+      downloadAll.className = "ft-btn";
+      const idleLabel = "Tümünü indir (" + tiles.length + ")";
+      downloadAll.textContent = idleLabel;
+      downloadAll.addEventListener("click", async () => {
+        if (downloadAll.disabled) return;
+        downloadAll.disabled = true;
+        let failed = 0;
+        let done = 0;
+        for (const tile of tiles) {
+          if (stale()) break;
+          done++;
+          downloadAll.textContent = "İndiriliyor " + done + "/" + tiles.length + "…";
+          try {
+            await tile.save();
+          } catch (error) {
+            failed++;
+          }
+          if (done < tiles.length) await waitIn(tab, 400);
+        }
+        if (stale()) return;
+        downloadAll.disabled = false;
+        downloadAll.textContent = idleLabel;
+        if (failed) status.textContent = tiles.length + " dosyadan " + failed + " tanesi indirilemedi.";
+      });
+      form.append(downloadAll);
+    }
+
+    delete main.dataset.loading;
+    status.textContent = items.length +
+      " aktif hikâye · Gizli izleme · Büyütmek veya oynatmak için tıkla, ok tuşlarıyla gezin; indirmek için üzerine gel veya dokunmatik ekranda ••• düğmesini kullan.";
   }
 
   /* ---------- All posts in one tab ---------- */
@@ -2430,78 +3347,242 @@
     }, "bu profilin gönderilerini", tab);
   }
 
+  /* The request of a profile's Reels tab, which also lists the Reels left out of the posts grid.
+     It gives each Reel's cover but not its date, caption or video address. */
+  const REELS_QUERY = {
+    docId: "41670553525877470",
+    name: "PolarisProfileReelsTabContentQuery_connection",
+    root: "fetch__XDTUserDict",
+    field: "clips_connection",
+  };
+
+  async function fetchReelsPage(username, after, tab) {
+    const id = (await profileInfo(username))?.id;
+    if (!id) throw new Error("Instagram bu profilin Reels'lerini vermedi.");
+    return graphqlConnection(REELS_QUERY, {
+      after,
+      data: { include_feed_video: true, page_size: 12, target_user_id: id },
+      first: 12,
+      showProductTagBadge: true,
+      id,
+      __relay_internal__pv__PolarisProductTagIndicatorEnabledrelayprovider: true,
+      __relay_internal__pv__PolarisShortDramaEnabledrelayprovider: true,
+    }, "bu profilin Reels'lerini", tab);
+  }
+
+  /* When a post was published, in seconds. Without a date, when its ID was made: an ID holds the
+     milliseconds since Instagram's own epoch, usually a few minutes before publishing. */
+  function postTime(node) {
+    if (node.taken_at) return node.taken_at;
+    const pk = String(node.pk || String(node.id || "").split("_")[0]);
+    return /^\d+$/.test(pk) ? Math.round((Number(BigInt(pk) >> 23n) + 1314220021721) / 1000) : 0;
+  }
+
+  /* A list read page by page: its pinned items apart from the rest, which are newest first. */
+  function pagedPosts(fetchPage, tab) {
+    const list = { pinned: [], queue: [], more: true };
+    let after = null;
+    let readAt = 0;
+    /* Reads on until an item that isn't pinned is at hand or the list ends. */
+    list.fill = async () => {
+      while (!list.queue.length && list.more && !tab.closed) {
+        const pause = readAt + POSTS_PAUSE - Date.now();
+        if (pause > 0) await waitIn(tab, pause);
+        const { edges, page_info: info } = await fetchPage(after);
+        readAt = Date.now();
+        for (const { node } of edges) {
+          const post = node?.media || node;
+          if (!post) continue;
+          const pinned = post.timeline_pinned_user_ids?.length || post.clips_tab_pinned_user_ids?.length;
+          (pinned ? list.pinned : list.queue).push(post);
+          list.onPost?.(post);
+        }
+        after = info?.end_cursor || null;
+        list.more = !!info?.has_next_page && !!after;
+      }
+    };
+    return list;
+  }
+
+  /* The profile's posts and the Reels that are only on its Reels tab, as one list: next() gives
+     the next post, or null at the end. Pinned posts come first, then everything from new to old.
+     A Reel that is on the posts grid too comes from there, as that has its date and video. A Reel's
+     ID is never newer than its publishing date, so by its turn the grid has been read past it.
+     If the Reels tab can't be read, the posts go on without it (reelsError). */
+  function profilePosts(username, kind, tab) {
+    const grid = kind === "reels" ? null : pagedPosts(after => fetchPostsPage(username, after, tab), tab);
+    const reels = pagedPosts(after => fetchReelsPage(username, after, tab), tab);
+    const onGrid = new Set();
+    const given = new Set();
+    if (grid) grid.onPost = post => onGrid.add(post.code);
+    const source = { reelsError: null, retryReels() {
+      source.reelsError = null;
+      reels.more = true;
+    } };
+    const take = list => {
+      const post = list.shift();
+      given.add(post.code);
+      return post;
+    };
+    const fillReels = () => reels.fill().catch(error => {
+      if (!grid) throw error;
+      console.warn("[Instagram Downloader] couldn't read the Reels tab", error);
+      source.reelsError = error;
+      reels.more = false;
+    });
+    source.next = async () => {
+      for (;;) {
+        const reads = await Promise.allSettled([grid?.fill(), fillReels()]);
+        const failed = reads.find(read => read.status === "rejected");
+        if (failed) throw failed.reason;
+        if (tab.closed) return null;
+        if (!grid) {
+          const list = [reels.pinned, reels.queue].find(items => items.length);
+          return list ? take(list) : null;
+        }
+        if (grid.pinned.length) return take(grid.pinned);
+        /* On this page a Reel pinned on the Reels tab takes its place by date. */
+        const fromReels = [reels.queue, reels.pinned].filter(items => items.length)
+          .sort((a, b) => postTime(b[0]) - postTime(a[0]))[0];
+        const fromGrid = grid.queue.length ? grid.queue : null;
+        if (!fromReels && !fromGrid) return null;
+        /* An old post moved up the grid counts as new as the posts read after it, or every Reel
+           newer than it would come first. */
+        const gridTime = fromGrid ? Math.max(...fromGrid.map(postTime)) : 0;
+        if (fromReels && (!fromGrid || postTime(fromReels[0]) > gridTime)) {
+          if (onGrid.has(fromReels[0].code) || given.has(fromReels[0].code)) fromReels.shift();
+          else return take(fromReels);
+        } else if (given.has(fromGrid[0].code)) fromGrid.shift();
+        else return take(fromGrid);
+      }
+    };
+    return source;
+  }
+
   /* Opens a tab with the profile's posts, newest first (pinned posts first, as on the profile): a
      section per post with every one of its photos and videos at full resolution, so a
-     multi-photo post shows all its photos side by side. More posts load as the tab is scrolled
-     down; a switch hides posts with a single photo or video. */
-  function openAllPosts() {
+     multi-photo post shows all its photos side by side. Reels that are only on the Reels tab are
+     among them. More posts load as the tab is scrolled down; switches hide Reels and posts with a
+     single photo or video. kind "reels": the Reels tab alone. */
+  function openAllPosts(kind = "posts") {
     const username = profileOfPage();
     if (!username) return;
     if (AUTO_START) {
-      openGalleryPage("posts", username);
+      openGalleryPage(kind, username);
       return;
     }
     const tab = openLoadingTab();
     if (!tab) return;
     showLoading(tab, true);
-    showAllPosts(tab, username).catch(error => reportInTab(tab, error, "Gönderiler yüklenemedi."));
+    showAllPosts(tab, username, kind).catch(error => reportInTab(tab, error, "Gönderiler yüklenemedi."));
   }
 
-  async function showAllPosts(tab, username) {
+  async function showAllPosts(tab, username, kind = "posts") {
     const base = await fileBase(username, null);
     if (tab.closed) return;
-    const { doc, main, status } = galleryPage(tab, username, base, "Gönderiler");
+    const onlyReels = kind === "reels";
+    const { doc, main, status } = galleryPage(tab, username, base, onlyReels ? "Reels" : "Gönderiler");
 
-    const filter = doc.createElement("label");
-    filter.className = "filter";
-    const onlyMulti = doc.createElement("input");
-    onlyMulti.type = "checkbox";
-    onlyMulti.addEventListener("change", () => main.classList.toggle("only-multi", onlyMulti.checked));
-    filter.append(onlyMulti, doc.createTextNode(" Yalnızca birden fazla fotoğraf veya video içeren gönderiler"));
-    status.after(filter);
+    const filters = doc.createElement("div");
+    filters.className = "filters";
+    const addFilter = (text, iconName, checked, apply) => {
+      const filter = doc.createElement("label");
+      filter.className = "filter";
+      const box = doc.createElement("input");
+      box.type = "checkbox";
+      box.checked = checked;
+      box.addEventListener("change", () => apply(box.checked));
+      filter.append(box, ...(iconName ? [icon(doc, iconName)] : []), doc.createTextNode(text));
+      filters.append(filter);
+    };
+    if (!onlyReels) {
+      addFilter("Reels'leri göster", "reels", true, on => main.classList.toggle("no-reels", !on));
+      addFilter("Yalnızca çoklu gönderiler", null, false, on => main.classList.toggle("only-multi", on));
+      status.after(filters);
+    }
     const list = doc.createElement("div");
     list.className = "posts";
     main.append(list);
     tab.addEventListener("resize", () => layoutPosts(list));
     const end = doc.createElement("div");
     end.className = "note";
+    end.setAttribute("role", "status");
     main.append(end);
 
-    /* The next page is asked for once the end of the list comes within a few screens. */
+    /* The next posts are asked for once the end of the list comes within a few screens. */
     const nearEnd = () => end.getBoundingClientRect().top < tab.innerHeight * 3;
+    const source = profilePosts(username, kind, tab);
+    const POSTS_AT_ONCE = 12;
     let posts = 0;
     let multi = 0;
-    let after = null;
-    for (let page = 0; ; page++) {
-      if (tab.closed) return;
-      while (page > 0 && !nearEnd()) {
-        await waitIn(tab, 300);
-        if (tab.closed) return;
-      }
-      end.textContent = "Daha fazla gönderi yükleniyor…";
-      let connection;
-      try {
-        connection = await fetchPostsPage(username, after, tab);
-      } catch (error) {
+    let reels = 0;
+    const showStatus = () => {
+      status.textContent = (onlyReels ? posts + " Reels yüklendi."
+        : posts + " gönderi yüklendi; " + reels + " tanesi Reels, " + multi + " tanesinde birden fazla fotoğraf veya video var.") +
+        (onlyReels ? " Oynatmak için tıkla, ok tuşlarıyla gezin;" : " Büyütmek veya oynatmak için tıkla, ok tuşlarıyla gezin;") + " indirmek için üzerine gel veya dokunmatik ekranda ••• düğmesini kullan." +
+        (source.reelsError ? " Reels sekmesi okunamadı, yalnızca orada duran Reels'ler eksik olabilir: " + source.reelsError.message : "");
+    };
+    let recoveringReels = false;
+    const loadMore = async () => {
+      main.dataset.loading = "true";
+      for (let finished = false; !finished;) {
+        while (posts > 0 && !nearEnd()) {
+          await waitIn(tab, 300);
+          if (tab.closed) return;
+        }
+        end.textContent = "Daha fazla gönderi yükleniyor…";
+        let failure = null;
+        for (let added = 0; added < POSTS_AT_ONCE; added++) {
+          let node = null;
+          try {
+            node = await source.next();
+          } catch (error) {
+            failure = error;
+            break;
+          }
+          if (tab.closed) return;
+          if (!node) {
+            finished = true;
+            break;
+          }
+          posts++;
+          if (node.product_type === "clips") reels++;
+          if (addPostCard(tab, list, node, base) > 1) multi++;
+          if (recoveringReels) {
+            const card = list.lastElementChild;
+            const next = [...list.children].find(el => !el.dataset.pinned && Number(el.dataset.taken) < postTime(node));
+            if (next) list.insertBefore(card, next);
+          }
+        }
+        layoutPosts(list);
+        if (failure) {
+          delete main.dataset.loading;
+          status.textContent = posts + " gönderi yüklendi. " + failure.message;
+          end.textContent = "Yükleme durdu. ";
+          end.append(ftButton(doc, "Tekrar dene", () => {
+            end.textContent = "";
+            loadMore().catch(error => reportInTab(tab, error, "Gönderiler yüklenemedi."));
+          }, "ft-btn"));
+          return;
+        }
+        showStatus();
         end.textContent = "";
-        if (!posts) throw error;
-        reportInTab(tab, new Error(posts + " gönderi yüklendi. " + error.message), "");
+      }
+      delete main.dataset.loading;
+      if (source.reelsError) {
+        end.textContent = "Reels sekmesi eksik. ";
+        end.append(ftButton(doc, "Reels için tekrar dene", () => {
+          recoveringReels = true;
+          source.retryReels();
+          end.textContent = "";
+          loadMore().catch(error => reportInTab(tab, error, "Reels yüklenemedi."));
+        }, "ft-btn"));
         return;
       }
-      for (const { node } of connection.edges) {
-        if (!node) continue;
-        posts++;
-        if (addPostCard(tab, list, node, base) > 1) multi++;
-      }
-      layoutPosts(list);
-      status.textContent = posts + " gönderi yüklendi, " + multi + " tanesinde birden fazla fotoğraf veya video var." +
-        " Fotoğrafı açmak için tıkla; indirme düğmeleri için üzerine gel.";
-      after = connection.page_info?.end_cursor || null;
-      if (!connection.page_info?.has_next_page || !after) break;
-      end.textContent = "";
-      await waitIn(tab, POSTS_PAUSE);
-    }
-    end.textContent = posts ? "Tüm gönderiler bu kadar." : "Bu profilde gösterilebilecek gönderi yok.";
+      end.textContent = posts ? (onlyReels ? "Tüm Reels'ler bu kadar." : "Tüm gönderiler bu kadar.")
+        : onlyReels ? "Bu profilde gösterilebilecek Reels yok." : "Bu profilde gösterilebilecek gönderi yok.";
+    };
+    return loadMore();
   }
 
   /* A post's card: one line with its date, how many photos and videos it has, a link to it and
@@ -2510,11 +3591,16 @@
   function addPostCard(tab, parent, node, base) {
     const doc = tab.document;
     const items = node.carousel_media?.length ? node.carousel_media : [node];
-    const taken = node.taken_at ? new Date(node.taken_at * 1000) : null;
+    const time = postTime(node);
+    const taken = time ? new Date(time * 1000) : null;
     const caption = (node.caption?.text || "").trim();
+    const isReel = node.product_type === "clips";
+    const address = node.code ? "https://www.instagram.com/" + (isReel ? "reel/" : "p/") + node.code + "/" : "";
     const card = doc.createElement("article");
-    card.className = "post " + (items.length > 1 ? "multi" : "single");
+    card.className = "post " + (items.length > 1 ? "multi" : "single") + (isReel ? " reel" : "");
     card.dataset.count = items.length;
+    card.dataset.taken = time;
+    if (node.timeline_pinned_user_ids?.length) card.dataset.pinned = "true";
     const head = doc.createElement("div");
     head.className = "post-head";
     if (caption) head.title = caption;
@@ -2533,32 +3619,58 @@
     const spacer = doc.createElement("span");
     spacer.className = "spacer";
     head.append(spacer);
-    if (node.code) {
+    if (address) {
       const link = doc.createElement("a");
-      link.href = "https://www.instagram.com/p/" + node.code + "/";
+      link.href = address;
       link.target = "_blank";
       link.rel = "noopener";
       link.title = "Gönderiyi Instagram'da aç";
-      link.textContent = "Gönderi ↗";
+      link.textContent = isReel ? "Reels ↗" : "Gönderi ↗";
       head.append(link);
     }
     const grid = doc.createElement("div");
     grid.className = "grid";
     card.append(head, grid);
+    const showCaption = value => {
+      if (!value) return;
+      const captionBox = doc.createElement("details");
+      const summary = doc.createElement("summary");
+      summary.textContent = "Açıklama · " + value.slice(0, 60);
+      captionBox.append(summary, value);
+      card.append(captionBox);
+    };
+    showCaption(caption);
     parent.append(card);
 
     /* Named after when the post was published; the photos of a multi-photo post are numbered. */
-    const stamp = taken ? fileStamp(taken) : node.code || node.pk;
+    const stamp = fileStamp(taken || new Date());
     items.forEach((item, index) => {
       const media = storyMedia(item);
       const name = base + " " + stamp + (items.length > 1 ? " " + (index + 1) : "");
       const label = (items.length > 1 ? index + 1 + "/" + items.length : "") +
-        (media.video ? (items.length > 1 ? " · " : "") + "Video" : "");
+        (isReel ? "Reels" : media.video || item.media_type === 2 ? (items.length > 1 ? " · " : "") + "Video" : "");
       const user = node.user || node.owner;
       const details = { owner: user?.username || "", name: user?.full_name || "", text: caption,
-        kind: (media.video ? "Video" : "Fotoğraf") + (items.length > 1 ? " " + (index + 1) + "/" + items.length : ""),
-        link: node.code ? "https://www.instagram.com/p/" + node.code + "/" : "" };
-      grid.append(mediaTile(tab, { ...media, taken, details }, name, label, { withCover: true }));
+        kind: (isReel ? "Reels" : media.video ? "Video" : "Fotoğraf") + (items.length > 1 ? " " + (index + 1) + "/" + items.length : ""),
+        link: address };
+      /* A video from the Reels tab, which doesn't give its address. */
+      if (items.length === 1 && item.media_type === 2 && !media.video) {
+        media.load = async () => {
+          const full = (await fetchMediaInfo(node.pk)).find(found => keyOfItem(found) === keyOfItem(node));
+          const loaded = full && storyMedia(full);
+          if (!loaded?.video) throw new Error("Instagram bu videoyu vermedi. Biraz sonra yeniden dene.");
+          Object.assign(tileMedia, { video: loaded.video, image: loaded.image || media.image });
+          details.text = (full.caption?.text || "").trim();
+          if (details.text) head.title = details.text;
+          if (!caption) showCaption(details.text);
+          if (!loaded.taken) return;
+          tileMedia.name = base + " " + fileStamp(loaded.taken);
+          date.textContent = loaded.taken.toLocaleDateString("tr-TR");
+          date.title = loaded.taken.toLocaleString("tr-TR");
+        };
+      }
+      const tileMedia = { ...media, taken, details, alt: item.accessibility_caption || node.accessibility_caption };
+      grid.append(mediaTile(tab, tileMedia, name, label, { withCover: true }));
     });
     addDownloadAll(tab, { head, grid }, items.length > 1 ? "Bu gönderinin tüm fotoğraf ve videolarını indir" : "İndir", "tab small");
     return items.length;
@@ -2687,7 +3799,7 @@
     return {
       ...user,
       id: String(user.pk ?? user.id),
-      followed_by_viewer: !!user.friendship_status?.following,
+      followed_by_viewer: user.friendship_status?.following ?? user.followed_by_viewer ?? false,
       edge_followed_by: count(user.follower_count),
       edge_follow: count(user.following_count),
       edge_owner_to_timeline_media: count(user.media_count),
@@ -2838,8 +3950,8 @@
     return null;
   }
 
-  /* All posts: a round button with an arrow just right of the Posts tab's icon, in its colour on
-     a light shade of it (so it suits the dark theme as well). */
+  /* All posts and all Reels: a round button with an arrow just right of the Posts and the Reels
+     tab's icon, in its colour on a light shade of it (so it suits the dark theme as well). */
   const POSTS_BUTTON_CSS = BUTTON_CSS + [
     ":host{all:initial}",
     ".bar{display:flex;pointer-events:auto}",
@@ -2847,9 +3959,9 @@
     "button:hover{background:color-mix(in srgb,currentColor 18%,transparent)}",
     "svg{width:16px;height:16px;stroke-width:2.2}",
   ].join("");
-  function buildPostsButtonHost() {
-    const host = makeHost(window, POSTS_BUTTON_CSS,
-      [["", [["arrow", "Tüm gönderileri bütün fotoğraflarıyla yeni sekmede aç", () => openAllPosts()]]]]);
+  function buildPostsButtonHost(kind) {
+    const label = kind === "reels" ? "Tüm Reels'leri yeni sekmede aç" : "Tüm gönderileri bütün fotoğraflarıyla yeni sekmede aç";
+    const host = makeHost(window, POSTS_BUTTON_CSS, [["", [["arrow", label, () => openAllPosts(kind)]]]]);
     isolateEvents(host);
     return host;
   }
@@ -2861,6 +3973,16 @@
     if (!tab || !username) return null;
     if (tab.pathname.toLowerCase().replace(/\/$/, "") !== "/" + username.toLowerCase()) return null;
     return tab.querySelector("svg") || tab;
+  }
+
+  /* The Reels tab's icon, beside the Posts tab; null for a profile without a Reels tab. */
+  function reelsTabIcon() {
+    const username = profileOfPage();
+    if (!username || !firstProfileTab()) return null;
+    const path = "/" + username.toLowerCase() + "/reels";
+    const tab = [...document.querySelectorAll("main a[href]")].find(link =>
+      link.pathname.toLowerCase().replace(/\/$/, "") === path && !link.closest("header") && link.getBoundingClientRect().width > 0);
+    return tab ? tab.querySelector("svg") || tab : null;
   }
 
   /* Follow tracker button beside the profile header's following/followers count. */
@@ -3229,6 +4351,202 @@
       rect.right > 0 && rect.left < innerWidth;
   }
 
+  /* ---------- Home feed story tray ---------- */
+
+  const STORY_LABEL_RE = /\bstory\b|hik[aâ]ye|historia|storia|истор|ストーリ|스토리/i;
+  const STORY_ADD_RE = /add to story|create story|hik[aâ]yene ekle|hik[aâ]ye ekle|añadir a tu historia|ajouter à votre story/i;
+  const STORY_SKIP_TEXT_RE = /^(your story|hik[aâ]yen|close friends|yakın arkadaşlar|live|canlı)$/i;
+  const STORY_SPONSORED_RE = /^(sponsorlu|sponsored|reklam|ad|publicidad|sponsorisé|gesponsert|sponsorizzato)$/i;
+  const STORY_AGE_RE = /^\d+\s*[a-zğüşıöç]{1,4}$/i;
+
+  /* Extracts a username from a home story circle's aria-label, avatar alt text, or visible
+     non-truncated label. */
+  function storyUsernameFromText(ariaLabel, imgAlt, visibleText) {
+    const label = String(ariaLabel || "").trim();
+    const labelPatterns = [
+      /^Story by ([A-Za-z0-9._]{1,30})(?:[,\s]|$)/i,
+      /^([A-Za-z0-9._]{1,30})\s+(?:adlı kişinin|kişisinin)\s+hik[aâ]yesi\b/i,
+      /^([A-Za-z0-9._]{1,30})['’][a-zıiuüoö]{0,3}\s+hik[aâ]yesi\b/i,
+      /^(?:Historia|Story|Storia)\s+(?:de|di|von|van|af|av)\s+([A-Za-z0-9._]{1,30})(?:[,\s]|$)/i,
+    ];
+    for (const pattern of labelPatterns) {
+      const match = label.match(pattern);
+      const name = match && parseStoryUsername(match[1].replace(/\.+$/, ""));
+      if (name) return name;
+    }
+    const alt = String(imgAlt || "").trim();
+    const altPatterns = [
+      /^([A-Za-z0-9._]{1,30})(?:'s|’s)\s+profile\s+(?:picture|photo)\b/i,
+      /^([A-Za-z0-9._]{1,30})\s+(?:adlı kişinin\s+)?profil\s+(?:resmi|fotoğraf)/i,
+      /^(?:Foto\s+(?:del|de|do)\s+perfil|Photo\s+de\s+profil|Profilbild|Immagine\s+del\s+profilo)\s+(?:de|di|von)\s+([A-Za-z0-9._]{1,30})$/i,
+    ];
+    for (const pattern of altPatterns) {
+      const match = alt.match(pattern);
+      const name = match && parseStoryUsername(match[1].replace(/\.+$/, ""));
+      if (name) return name;
+    }
+    const text = String(visibleText || "").trim();
+    if (text && !/(?:\.\.\.|…)$/.test(text) && !STORY_SKIP_TEXT_RE.test(text)) {
+      const name = parseStoryUsername(text);
+      if (name) return name;
+    }
+    return null;
+  }
+
+  /* Extracts a username from a neighboring /stories/ preview card's texts, link, aria-label and
+     avatar alt. Returns null for sponsored ad cards. */
+  function storyPreviewUsernameFromText(texts, ariaLabel, imgAlt, href) {
+    const cleanTexts = (texts || []).map(text => String(text || "").trim()).filter(Boolean);
+    if (cleanTexts.some(text => STORY_SPONSORED_RE.test(text))) return null;
+    if (href) {
+      const fromHref = parseStoryUsername("https://www.instagram.com" + (href.startsWith("/") ? href : "/" + href));
+      if (fromHref) return fromHref;
+    }
+    const candidateText = cleanTexts.find(text =>
+      !STORY_AGE_RE.test(text) && !STORY_SKIP_TEXT_RE.test(text) && !/(?:\.\.\.|…)$/.test(text) && !!parseStoryUsername(text)
+    ) || "";
+    return storyUsernameFromText(ariaLabel, imgAlt, candidateText);
+  }
+
+  /* The avatar often has only a username. Look higher for the full profile, ignoring
+     the signed-in viewer and any previous profile still mounted during navigation. */
+  function avatarStoryRestricted(image, username) {
+    if (!username) return undefined;
+    const expected = username.toLowerCase();
+    let fiber = getReactFiber(image);
+    for (let level = 0; fiber && level < 32; level++, fiber = fiber.return) {
+      const props = fiber.memoizedProps;
+      if (!props) continue;
+      for (const user of [props.user, props.profileUser, props.profile, props.data?.user, props]) {
+        if (typeof user?.username !== "string" || user.username.toLowerCase() !== expected) continue;
+        const restricted = user.is_private ?? user.isPrivate;
+        if (typeof restricted === "boolean") return restricted;
+      }
+    }
+    return undefined;
+  }
+
+  /* Reads the exact (untruncated) username for a story circle or side preview card from its React
+     fiber, bounded to its own container so it never climbs into sibling stories. */
+  function storyAccountFromFiber(container, image, boundary = container.closest("li") || container.parentElement) {
+    for (const startNode of [container, image]) {
+      let fiber = getReactFiber(startNode);
+      for (let level = 0; fiber && level < 14; level++, fiber = fiber.return) {
+        if (level > 0 && boundary && fiber.stateNode instanceof Node && !boundary.contains(fiber.stateNode)) break;
+        const props = fiber.memoizedProps;
+        if (!props || typeof props !== "object") continue;
+        const candidates = [
+          props.reel?.user, props.reel?.owner, props.story?.user, props.item?.user,
+          props.trayItem?.user, props.trayItem?.reel?.user, props.item?.reel?.user, props.user, props.owner,
+          props.reelId || props.storyId || props.userId ? props : null,
+        ];
+        for (const candidate of candidates) {
+          const username = parseStoryUsername(candidate?.username);
+          if (username) return { username };
+        }
+      }
+    }
+    return null;
+  }
+
+  function storyTrayUsername(button, image) {
+    const visibleText = [...button.querySelectorAll("span, div")]
+      .filter(node => !node.children.length && node.textContent.trim())
+      .map(node => node.textContent.trim())
+      .find(text => !STORY_SKIP_TEXT_RE.test(text)) || "";
+    return storyUsernameFromText(button.getAttribute("aria-label"), image?.alt, visibleText);
+  }
+
+  /* Whether a side preview card element is rendered on screen (allowing dimmed opacity >= 0.2). */
+  function isCardVisible(element) {
+    for (let node = element; node && node !== document.documentElement; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) < 0.2) return false;
+    }
+    return true;
+  }
+
+  /* Finds the dimmed neighboring story preview cards flanking the active story on /stories/ pages
+     so each non-sponsored card can get a hover button to open that user's stories secretly. */
+  function findStoryPreviewCards(existingTargets) {
+    if (!isStoryPage() || /^\/stories\/highlights\//i.test(location.pathname)) return [];
+    const activeRects = existingTargets
+      .filter(target => target.kind === "storyImage" || target.kind === "storyVideo")
+      .map(target => storyCardOf(target.element).getBoundingClientRect());
+    const found = [];
+    const seenCards = new Set();
+    for (const img of document.querySelectorAll("img")) {
+      if (!visibleRect(img) || !isCardVisible(img)) continue;
+      const r = img.getBoundingClientRect();
+      if (r.width < 28 || r.width > 96 || r.height < 28 || r.height > 96 || Math.abs(r.width - r.height) > 6) continue;
+      if (r.top < innerHeight * 0.18 || r.bottom > innerHeight * 0.82) continue;
+      const cx = (r.left + r.right) / 2;
+      if (Math.abs(cx - innerWidth / 2) < 120) continue;
+      if (activeRects.some(a => cx >= a.left - 8 && cx <= a.right + 8)) continue;
+      let card = null;
+      for (let node = img.parentElement, level = 0; node && node !== document.body && level < 10; node = node.parentElement, level++) {
+        const rect = node.getBoundingClientRect();
+        if (rect.width < 90 || rect.width > 380 || rect.height < 150 || rect.height > innerHeight * 0.78) continue;
+        if (rect.height < rect.width * 1.15) continue;
+        if (Math.abs(cx - (rect.left + rect.right) / 2) > rect.width * 0.3) continue;
+        if (activeRects.some(a => rect.right > a.left + 8 && rect.left < a.right - 8)) continue;
+        card = node;
+      }
+      if (!card || seenCards.has(card)) continue;
+      seenCards.add(card);
+      const texts = [...card.querySelectorAll("span, div, p, a")]
+        .filter(node => !node.children.length && node.textContent.trim())
+        .map(node => node.textContent.trim());
+      if (texts.some(text => STORY_SPONSORED_RE.test(text))) continue;
+      const linkHref = card.closest("a[href]")?.getAttribute("href") || card.querySelector("a[href]")?.getAttribute("href") || "";
+      const ariaLabel = card.getAttribute("aria-label") || card.closest("[aria-label]")?.getAttribute("aria-label") || "";
+      const account = storyAccountFromFiber(card, img, card);
+      const username = account?.username ||
+        storyPreviewUsernameFromText(texts, ariaLabel, img.alt, linkHref);
+      if (username) found.push({ element: card, kind: "storyPreview", anchor: card, username });
+    }
+    return found;
+  }
+
+  /* Whether a candidate button sits in a horizontal row alongside other avatar circles. */
+  function hasHorizontalAvatarSiblings(button, image) {
+    const item = button.closest("li") || button.parentElement;
+    const list = item?.parentElement;
+    if (!list || list.children.length < 2) return false;
+    const top = image.getBoundingClientRect().top;
+    for (const child of list.children) {
+      if (child === item) continue;
+      const peer = child.querySelector("img");
+      if (!peer) continue;
+      const r = peer.getBoundingClientRect();
+      if (r.width >= 40 && r.width <= 96 && Math.abs(r.top - top) <= 24) return true;
+    }
+    return false;
+  }
+
+  /* The home feed story circle under target, or null. Only active on the home page ("/"). */
+  function storyTrayCircleOf(target) {
+    if (location.pathname !== "/") return null;
+    const button = target?.closest?.('button, [role="button"]');
+    if (!button || button.closest('article, nav, aside, [role="dialog"]') || button.closest(HIGHLIGHT_LINK) || button.closest(HOST_TAG)) return null;
+    if (document.querySelector("main") && !button.closest("main")) return null;
+    const ariaLabel = button.getAttribute("aria-label") || "";
+    if (STORY_ADD_RE.test(ariaLabel)) return null;
+    const buttonRect = button.getBoundingClientRect();
+    if (buttonRect.width < 44 || buttonRect.width > 150 || buttonRect.height < 44 || buttonRect.height > 160) return null;
+    const storyMarker = STORY_LABEL_RE.test(ariaLabel) || !!button.querySelector("canvas");
+    const image = [...button.querySelectorAll("img")].find(img => {
+      const r = img.getBoundingClientRect();
+      return r.width >= 40 && r.width <= 96 && r.height >= 40 && r.height <= 96 &&
+        Math.abs(r.width - r.height) <= 6 && (storyMarker || (img.complete && img.naturalWidth > 0));
+    });
+    if (!image) return null;
+    if (!storyMarker && !hasHorizontalAvatarSiblings(button, image)) return null;
+    const account = storyAccountFromFiber(button, image);
+    const username = account?.username || storyTrayUsername(button, image);
+    return username ? { button, image, username } : null;
+  }
+
   /* Media that get a floating bar, and the profile picture, each with the element its bar is
      attached to. On screen, media must be the visible, uncovered one at its spot; just off screen
      (not on story pages), being shown is enough, as there is nothing to look at there yet. */
@@ -3264,6 +4582,10 @@
            one showing more of itself gets the bar. */
         const shared = kind === "post" ? targets.findIndex(other => other.anchor === anchor) : -1;
         const target = { element, kind, anchor, slides: !!frame };
+        if (kind === "avatar") {
+          target.username = profileOfPage();
+          target.restricted = avatarStoryRestricted(element, target.username);
+        }
         if (shared < 0) targets.push(target);
         else if (shownArea(element) > shownArea(targets[shared].element)) targets[shared] = target;
       }
@@ -3281,6 +4603,8 @@
         if (shown && !isUncovered(link, ...centreOf(shown))) continue;
         targets.push({ element: link, kind: "reelTile", anchor: link });
       }
+    } else {
+      targets.push(...findStoryPreviewCards(targets));
     }
     return targets;
   }
@@ -3486,13 +4810,34 @@
     ];
   }
 
-  /* The profile picture gets open in the bottom left corner and download in the bottom right; a
-     highlight's circle gets only open, on its bottom edge, as its cover is best looked at before
-     it is saved (the tab has a download button); other media get one bar. */
-  function buildFloatingHost(media, kind, link) {
+  /* Only the profile photo needs a privacy check. Instagram already presents
+     the home circles and neighboring stories in the viewer's own story list. */
+  function gateAvatarStory(host, username, restricted) {
+    if (restricted === false) return;
+    const bar = host.shadowRoot.querySelector(".avatar-bottom");
+    bar.style.display = "none";
+    if (!username || restricted === true) return;
+    profileInfo(username).then(user => {
+      if ((user?.is_private ?? user?.isPrivate) === false) bar.style.display = "";
+    });
+  }
+
+  /* Recheck the target at click time in case Instagram recycled the moving card. */
+  function openPreviewStory(card, username) {
+    if (!card.isConnected || !isStoryPage()) return;
+    const current = findFloatingTargets(null).find(target => target.kind === "storyPreview" && target.element === card);
+    if (current?.username !== username) return;
+    pauseActiveStory();
+    openSecretStories(username);
+  }
+
+  /* Secret stories sit below profile pictures and above home circles. Highlight covers
+     keep their bottom button, and side previews keep theirs inside the card. */
+  function buildFloatingHost(media, kind, link, username) {
     const bars = kind === "avatar"
       ? [
         ["avatar-left", [["open", "Yeni sekmede aç", () => openAvatar(media)]]],
+        ["avatar-bottom", [["stealth", "Hikâyeleri gizli izle (yeni sekmede aç)", () => openSecretStories(profileOfPage())]]],
         ["avatar-right", [["download", "Profil fotoğrafını indir", () => downloadAvatar(media), {
           key: () => "u:" + (profileOfPage() || ""),
           details: () => ({ owner: profileOfPage() || "", kind: "Profil fotoğrafı",
@@ -3518,6 +4863,10 @@
         ]]]
         : kind === "highlight"
         ? [["highlight", [["open", "Kapağı yeni sekmede aç (oradan indirilir)", () => openHighlightCover(link)]]]]
+        : kind === "storyCircle"
+        ? [["stealth-top story-circle", [["stealth", username + " hikâyelerini gizli izle (yeni sekmede aç)", () => openSecretStories(username)]]]]
+        : kind === "storyPreview"
+        ? [["story-preview", [["stealth", username + " hikâyelerini gizli izle (yeni sekmede aç)", () => openPreviewStory(media, username)]]]]
         : [[kind.startsWith("story") ? "story column" : "post", mediaButtons(media, kind)]];
     const host = makeHost(window, PILL_CSS, bars);
     isolateEvents(host);
@@ -3814,7 +5163,7 @@
      longer visible is hidden. */
   /* Floating bars shown only on hover, where many appear at once. Devices without a pointer that
      can hover (touch screens) always show them. */
-  const HOVER_KINDS = ["post", "reelTile", "avatar"];
+  const HOVER_KINDS = ["post", "reelTile", "avatar", "storyPreview"];
   const canHover = typeof matchMedia === "function" && matchMedia("(hover: hover)").matches;
 
   function startButtons() {
@@ -3825,8 +5174,8 @@
 
     const actionAnchorOf = bar => bar.layout === "column" ? bar.container.firstElementChild : bar.item;
 
-    const show = (entry, anchor, placement, gap, extra, second = null) => {
-      const style = (ANCHOR_SUPPORT
+    const show = (entry, anchor, placement, gap, extra, second = null, fixedOnly = false) => {
+      const style = (ANCHOR_SUPPORT && !fixedOnly
         ? anchoredStyle(anchorNameOf(anchor), placement, gap, second && anchorNameOf(second))
         : fixedStyle(anchor, placement, gap, second)) + extra;
       entry.anchor = anchor;
@@ -3834,6 +5183,7 @@
       entry.placement = placement;
       entry.gap = gap;
       entry.extra = extra;
+      entry.fixedOnly = fixedOnly;
       if (entry.style !== style) {
         entry.host.style.cssText = style;
         entry.style = style;
@@ -3914,6 +5264,11 @@
       const floats = targets.filter(target => !(target.kind === "post" && isMainMedia(target)));
 
       const current = new Set();
+      if (hoveredStoryCircle) {
+        const button = hoveredStoryCircle.button;
+        updateStoryCircle(button.isConnected ? storyTrayCircleOf(button) : null);
+        if (hoveredStoryCircle) current.add(hoveredStoryCircle.image);
+      }
       for (const { bar, anchor, size, gap, color } of actions) {
         const key = bar.container;
         current.add(key);
@@ -3927,9 +5282,9 @@
           ";color:" + color + ";--size:" + size + "px;--gap:" + gap + "px");
       }
       const now = performance.now();
-      for (const { element, kind, anchor, link, slides } of floats) {
+      for (const { element, kind, anchor, link, slides, username, restricted } of floats) {
         /* A story's buttons go beside its controls; a story without them gets a floating bar. */
-        const spot = kind.startsWith("story") ? storySpot(element, kind, now) : null;
+        const spot = kind === "storyImage" || kind === "storyVideo" ? storySpot(element, kind, now) : null;
         if (spot === undefined) continue;
         /* A carousel has one bar, kept by its frame: when the slide changes, the bar is rebuilt
            for the new slide in place, still shown if the pointer is over it, so it doesn't blink. */
@@ -3937,16 +5292,20 @@
         current.add(key);
         const hostKind = spot ? kind + " header" : kind;
         let entry = entries.get(key);
-        if (!entry || entry.kind !== hostKind || entry.media !== element) {
+        if (!entry || entry.kind !== hostKind || entry.media !== element || entry.username !== username || entry.restricted !== restricted) {
           const hovered = !!entry?.host.hasAttribute("data-hover");
           entry?.host.closeCarouselMenu?.();
           entry?.host.remove();
-          entry = { kind: hostKind, media: element, host: spot ? buildStoryHeaderHost(element, kind) : buildFloatingHost(element, kind, link), style: null };
+          entry = {
+            kind: hostKind, media: element, username, restricted,
+            host: spot ? buildStoryHeaderHost(element, kind) : buildFloatingHost(element, kind, link, username), style: null,
+          };
+          if (kind === "avatar") gateAvatarStory(entry.host, username, restricted);
           if (hovered) entry.host.setAttribute("data-hover", "");
           entries.set(key, entry);
           layer.append(entry.host);
         }
-        /* Grid tiles, media in messages and the profile picture: on hover. */
+        /* Grid tiles, media in messages, profile picture and story previews: on hover. */
         const hoverOnly = !spot && canHover && HOVER_KINDS.includes(kind);
         if (entry.hoverOnly !== hoverOnly) {
           entry.hoverOnly = hoverOnly;
@@ -3956,7 +5315,9 @@
           show(entry, spot.control, spot.placement, spot.placement === "below" ? 8 : spot.gap,
             ";color:" + spot.color + ";--size:" + spot.size + "px;--gap:" + spot.gap + "px;--icon:" + spot.icon + "px", spot.card);
         } else {
-          show(entry, anchor, "cover", 0, "");
+          /* Scaled story preview cards use visual bounding rects (fixedOnly) because CSS
+             anchor-size() uses pre-transform layout dimensions. */
+          show(entry, anchor, "cover", 0, "", null, kind === "storyPreview");
         }
       }
       /* The profile's All highlights and All posts buttons, each on what it opens: a circle
@@ -4039,17 +5400,17 @@
       }
 
       if (withPosts) {
-        const postsIcon = postsTabIcon();
-        const rect = postsIcon && isNearScreen(postsIcon) && isShown(postsIcon, false) ? visibleRect(postsIcon) : null;
-        if (postsIcon && (!rect || isUncovered(postsIcon, ...centreOf(rect)))) {
-          current.add(postsIcon);
-          let entry = entries.get(postsIcon);
+        for (const [kind, tabIcon] of [["posts", postsTabIcon()], ["reels", reelsTabIcon()]]) {
+          const rect = tabIcon && isNearScreen(tabIcon) && isShown(tabIcon, false) ? visibleRect(tabIcon) : null;
+          if (!tabIcon || (rect && !isUncovered(tabIcon, ...centreOf(rect)))) continue;
+          current.add(tabIcon);
+          let entry = entries.get(tabIcon);
           if (!entry) {
-            entry = { kind: "postsButton", host: buildPostsButtonHost(), style: null };
-            entries.set(postsIcon, entry);
+            entry = { kind: "postsButton", host: buildPostsButtonHost(kind), style: null };
+            entries.set(tabIcon, entry);
             layer.append(entry.host);
           }
-          show(entry, postsIcon, "side", 8, ";color:" + getComputedStyle(postsIcon).color);
+          show(entry, tabIcon, "side", 8, ";color:" + getComputedStyle(tabIcon).color);
         }
       }
 
@@ -4093,10 +5454,41 @@
        still pointer one after another; a scan for each of them made scrolling stutter, so then
        none is pointed at until the scrolling stops (onScrollForHighlight). */
     let hoveredHighlight = null;
+    let hoveredStoryCircle = null;
     let scrollEnd = null;
     let rowScrolling = false;
+    /* Moving between home stories only changes one control. Do not scan the feed
+       or wait for the highlight row's scroll timer on each pointer transition. */
+    const updateStoryCircle = circle => {
+      const previous = hoveredStoryCircle;
+      if (previous && previous.image !== circle?.image) {
+        const old = entries.get(previous.image);
+        if (old?.kind === "storyCircle") {
+          old.host.remove();
+          entries.delete(previous.image);
+        }
+      }
+      hoveredStoryCircle = circle;
+      if (!circle) return;
+      const { image, username } = circle;
+      let entry = entries.get(image);
+      if (!entry || entry.kind !== "storyCircle" || entry.username !== username) {
+        entry?.host.remove();
+        const host = buildFloatingHost(image, "storyCircle", null, username);
+        entry = { kind: "storyCircle", host, username, style: null };
+        entries.set(image, entry);
+        layer.append(host);
+      }
+      show(entry, image, "cover", 0, "");
+    };
     const onPointerOver = event => {
-      if (scrollEnd || event.target.closest?.(HOST_TAG)) return;
+      if (event.target.closest?.(HOST_TAG)) return;
+      if (location.pathname === "/") {
+        updateStoryCircle(storyTrayCircleOf(event.target));
+        return;
+      }
+      if (isStoryPage()) return queueScan();
+      if (scrollEnd) return;
       const link = event.target.closest?.(HIGHLIGHT_LINK) || null;
       if (link === hoveredHighlight) return;
       hoveredHighlight = link;
@@ -4138,13 +5530,38 @@
             }
           }
         }
+        /* Keep the controls visible over the parts that extend beyond the avatar. */
+        if (!inside && pointer && entry.kind === "avatar" && entry.host.matches(":hover")) inside = true;
         if (entry.host.hasAttribute("data-hover") !== inside) entry.host.toggleAttribute("data-hover", inside);
+      }
+    };
+    /* Follow the transformed card each frame while its button is visible. */
+    let previewFrame = 0;
+    const watchPreviews = () => {
+      previewFrame = 0;
+      if (!isStoryPage()) return;
+      let watching = false;
+      for (const entry of entries.values()) {
+        if (entry.kind !== "storyPreview" || !entry.style ||
+            (entry.hoverOnly && !entry.host.hasAttribute("data-hover") && !entry.host.matches(":focus-within"))) continue;
+        if (!entry.anchor.isConnected) {
+          entry.host.style.display = "none";
+          entry.style = null;
+          continue;
+        }
+        show(entry, entry.anchor, "cover", 0, "", null, true);
+        watching = true;
+      }
+      if (watching) {
+        updateHover();
+        previewFrame = requestAnimationFrame(watchPreviews);
       }
     };
     /* Worked out at once (only the bars on screen are checked), not in an animation frame,
        which a background tab never runs. */
     const hoverSoon = () => {
       if (!rowScrolling) updateHover();
+      if (!previewFrame && isStoryPage()) watchPreviews();
     };
     const onPointerMove = event => {
       pointer = event.pointerType === "touch" ? null : { x: event.clientX, y: event.clientY };
@@ -4160,6 +5577,7 @@
        pointer is no longer over the page, and it may be elsewhere when the user comes back. */
     const onLeave = () => {
       pointer = null;
+      updateStoryCircle(null);
       hoverSoon();
     };
     addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
@@ -4170,7 +5588,16 @@
        gets them again. While the row of highlights itself scrolls, nothing is scanned: Instagram
        adds and removes circles as the row moves, and a scan after each change (or every 400 ms)
        made the row stutter. One scan follows when it stops. */
+    let trayFrame = 0;
     const onScrollForHighlight = event => {
+      if (location.pathname === "/") {
+        if (!trayFrame && pointer) trayFrame = requestAnimationFrame(() => {
+          trayFrame = 0;
+          const under = pointer && document.elementFromPoint(pointer.x, pointer.y);
+          if (!under?.closest(HOST_TAG)) updateStoryCircle(storyTrayCircleOf(under));
+        });
+        return;
+      }
       if (hoveredHighlight) {
         hoveredHighlight = null;
         safeScan();
@@ -4208,25 +5635,39 @@
         safeScan();
       }, 150);
     };
-    const observer = new MutationObserver(soon);
+    /* New or recycled story cards must be ready on the next paint. */
+    let storyScan = 0;
+    const queueScan = () => {
+      if (!isStoryPage()) return soon();
+      if (!storyScan) storyScan = requestAnimationFrame(() => {
+        storyScan = 0;
+        safeScan();
+      });
+    };
+    const observer = new MutationObserver(queueScan);
+    document.addEventListener("transitionend", onStoryTransition, true);
+    function onStoryTransition(event) {
+      if (isStoryPage() && event.propertyName === "transform") queueScan();
+    }
     observer.observe(document.body, { childList: true, subtree: true });
     addEventListener("scroll", soon, { capture: true, passive: true });
 
-    /* Without anchor positioning, fixed positions follow the page as it scrolls. */
+    /* Without anchor positioning (or for transformed elements using fixedOnly), fixed positions
+       follow scrolling and resizes. */
     let frame = 0;
     const follow = () => {
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
         for (const entry of entries.values()) {
-          if (entry.style && entry.anchor?.isConnected) show(entry, entry.anchor, entry.placement, entry.gap, entry.extra, entry.second);
+          if (entry.style && entry.anchor?.isConnected && (!ANCHOR_SUPPORT || entry.fixedOnly)) {
+            show(entry, entry.anchor, entry.placement, entry.gap, entry.extra, entry.second, entry.fixedOnly);
+          }
         }
       });
     };
-    if (!ANCHOR_SUPPORT) {
-      addEventListener("scroll", follow, true);
-      addEventListener("resize", follow);
-    }
+    if (!ANCHOR_SUPPORT) addEventListener("scroll", follow, true);
+    addEventListener("resize", follow);
 
     /* A scan saved or deleted in the tracker's tab changes what the profile is compared with. */
     const onRecords = ({ data }) => {
@@ -4246,6 +5687,9 @@
       stop() {
         clearInterval(timer);
         clearTimeout(pending);
+        if (previewFrame) cancelAnimationFrame(previewFrame);
+        if (storyScan) cancelAnimationFrame(storyScan);
+        document.removeEventListener("transitionend", onStoryTransition, true);
         observer.disconnect();
         ftChannel?.removeEventListener("message", onRecords);
         updateCountDeltas(null, soon);
@@ -4259,6 +5703,7 @@
         removeEventListener("scroll", hoverSoon, true);
         removeEventListener("scroll", onScrollForHighlight, true);
         clearTimeout(scrollEnd);
+        if (trayFrame) cancelAnimationFrame(trayFrame);
         closeOpenCarouselMenu?.();
         layer.remove();
         for (const entry of entries.values()) entry.restore ? entry.restore() : entry.host.remove();
@@ -4320,7 +5765,16 @@
     ".remove svg{width:16px;height:16px}",
     ".more{margin:12px auto 0;padding:8px 16px;border-radius:999px;background:#222;color:#ddd;display:block;width:max-content}",
     ".more:hover{background:#2a2a2a}",
-    ".empty{padding:48px 16px;text-align:center;color:#777}",
+    ".empty{padding:48px 16px;text-align:center;color:#aaa}",
+    ".count,.section,.when,.remove{color:#aaa}input:focus-visible{outline:2px solid #8ab4f8}",
+    ":host([data-theme=light]) .panel{background:#fff;color:#111827}",
+    ":host([data-theme=light]) :is(h2,.owner){color:#111827}:host([data-theme=light]) header{border-color:#e2e5ea}",
+    ":host([data-theme=light]) :is(.when,.section,.count,.text,.close,.empty,.remove){color:#5b6472}",
+    ":host([data-theme=light]) :is(.row:hover,.more,button:hover,input){background:#f3f4f6;color:#1f2937;border-color:#cbd2dc}",
+    ":host([data-theme=light]) :is(a,.kind){color:#0052b8}:host([data-theme=light]) .kind{background:#eff6ff}",
+    "@media(max-width:640px){header{flex-wrap:wrap;gap:8px;padding:12px}h2{font-size:15px;white-space:normal;flex:1}input{flex:1 1 100%;order:4;font-size:16px}",
+    ".row{display:grid;grid-template-columns:36px minmax(0,1fr) auto 40px;gap:6px;padding:8px 4px}.thumb,.thumb.round{width:36px;height:44px}.top{flex-wrap:wrap;gap:4px}.when{display:none}",
+    ".kind{white-space:normal;overflow-wrap:anywhere;max-width:100%;box-sizing:border-box}.remove,.close{width:40px;height:40px}}",
   ].join("");
 
   const PANEL_ICONS = {
@@ -4390,6 +5844,8 @@
 
     const host = document.createElement(HOST_TAG);
     host.dataset.panel = "";
+    host.dataset.theme = ftResolveEffectiveTheme();
+    const opener = document.activeElement;
     host.style.setProperty("--accent", site.accent);
     host.style.setProperty("--accent-bg", site.accentBg);
     const root = host.attachShadow({ mode: "open" });
@@ -4399,6 +5855,7 @@
     panel.className = "panel";
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-label", site.title);
+    panel.setAttribute("aria-modal", "true");
     const header = document.createElement("header");
     const title = document.createElement("h2");
     title.textContent = site.title;
@@ -4407,6 +5864,8 @@
     const search = document.createElement("input");
     search.type = "search";
     search.placeholder = "Hesap, açıklama veya türe göre ara";
+    search.setAttribute("aria-label", search.placeholder);
+    count.setAttribute("role", "status");
     const close = document.createElement("button");
     close.className = "close";
     close.title = "Kapat (Esc)";
@@ -4415,7 +5874,9 @@
     header.append(title, count, search, close);
     const list = document.createElement("div");
     list.className = "list";
-    panel.append(header, list);
+    const feedback = document.createElement("div");
+    feedback.setAttribute("role", "status");
+    panel.append(header, feedback, list);
     root.append(style, panel);
 
     let shown = PAGE_SIZE;
@@ -4508,11 +5969,41 @@
       remove.setAttribute("aria-label", remove.title);
       remove.append(panelIcon("remove"));
       remove.addEventListener("click", () => {
+        const position = lines.indexOf(line);
+        const forgotten = line.keys.map(key => ({ key, until: downloaded.get(key), info: gm && GM_getValue("i:" + key, null) }));
         for (const key of line.keys) forgetDownload(key);
-        lines.splice(lines.indexOf(line), 1);
-        row.remove();
-        const found = matching().length;
-        count.textContent = found === lines.length ? lines.length + "" : found + " / " + lines.length;
+        lines.splice(position, 1);
+        const undo = document.createElement("button");
+        undo.className = "more";
+        undo.textContent = "Geçmişten kaldırıldı · Geri al";
+        feedback.replaceChildren(undo);
+        const timer = setTimeout(() => undo.remove(), 6000);
+        undo.addEventListener("click", () => {
+          clearTimeout(timer);
+          undo.remove();
+          let restored = false;
+          for (const { key, until, info } of forgotten) {
+            if (until !== null && !(until > Date.now())) continue;
+            restored = true;
+            if (isDownloaded(key)) continue;
+            downloaded.set(key, until);
+            if (gm) {
+              GM_setValue("d:" + key, until);
+              if (info) GM_setValue("i:" + key, info);
+            } else {
+              database.then(db => db?.transaction(STORE, "readwrite").objectStore(STORE).put(until, key)).catch(() => {});
+            }
+            otherTabs?.postMessage({ key, until });
+          }
+          if (restored) lines.splice(position, 0, line);
+          repaintAll();
+          render();
+          search.focus();
+        });
+        const index = [...list.querySelectorAll(".remove")].indexOf(remove);
+        render();
+        const remaining = list.querySelectorAll(".remove");
+        (remaining[Math.min(index, remaining.length - 1)] || search).focus({ preventScroll: true });
       });
       row.append(remove);
       return row;
@@ -4521,8 +6012,18 @@
     const shut = () => {
       host.remove();
       document.removeEventListener("keydown", onKey, true);
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
     };
     const onKey = event => {
+      if (event.key === "Tab") {
+        const stops = [...root.querySelectorAll("input, button, a[href]")];
+        const first = stops[0];
+        const last = stops[stops.length - 1];
+        if (!root.activeElement || root.activeElement === (event.shiftKey ? first : last)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        }
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -4586,84 +6087,84 @@
      I = X follows P only (profile does not follow back), N = neither. Comparing two snapshots
      classifies every change into one of 12 disjoint transitions. */
   const FT_STATE_LABEL = {
-    M: "Kar\u015f\u0131l\u0131kl\u0131",
+    M: "Karşılıklı",
     O: "Geri takip etmiyor",
     I: "Profil takip etmiyor",
-    N: "\u0130li\u015fki yok",
+    N: "İlişki yok",
   };
 
   const FT_TRANSITIONS = {
     "M->N": {
       key: "M->N", from: "M", to: "N", priority: 1, tone: "critical", canCheckAccount: true,
-      label: "\u00c7ift y\u00f6nl\u00fc kopma",
-      shortLabel: "Kar\u015f\u0131l\u0131kl\u0131 \u2192 \u0130li\u015fki yok",
-      detail: "Hem takibi b\u0131rakt\u0131 hem profilin onu takibi d\u00fc\u015ft\u00fc (takipten \u00e7\u0131karma / engel / hesap dondurma).",
+      label: "Karşılıklı takip bitti",
+      shortLabel: "Karşılıklı → İlişki yok",
+      detail: "İki taraf da artık birbirini takip etmiyor (takipten çıkarma, engel veya hesap dondurma).",
     },
     "M->O": {
       key: "M->O", from: "M", to: "O", priority: 2, tone: "danger", canCheckAccount: false,
-      label: "Takibi b\u0131rakt\u0131 (yeni geri takip etmeyen)",
-      shortLabel: "Kar\u015f\u0131l\u0131kl\u0131 \u2192 Geri takip etmiyor",
-      detail: "Kar\u015f\u0131 taraf takibi b\u0131rakt\u0131, profil h\u00e2l\u00e2 takip ediyor.",
+      label: "Takibi bıraktı (yeni geri takip etmeyen)",
+      shortLabel: "Karşılıklı → Geri takip etmiyor",
+      detail: "Karşı taraf takibi bıraktı, profil hâlâ takip ediyor.",
     },
     "N->O": {
       key: "N->O", from: "N", to: "O", priority: 3, tone: "warn", canCheckAccount: false,
       label: "Yeni takip edildi (geri takip yok)",
-      shortLabel: "Yeni takip \u2192 Geri takip etmiyor",
-      detail: "Profil bu hesab\u0131 yeni takip etti, kar\u015f\u0131 taraf hen\u00fcz geri takip etmiyor.",
+      shortLabel: "Yeni takip → Geri takip etmiyor",
+      detail: "Profil bu hesabı yeni takip etti, karşı taraf henüz geri takip etmiyor.",
     },
     "I->O": {
       key: "I->O", from: "I", to: "O", priority: 4, tone: "warn", canCheckAccount: false,
-      label: "Rol de\u011fi\u015fti (Takip\u00e7i \u2192 Geri takip etmeyen)",
-      shortLabel: "Takip\u00e7iydi \u2192 Geri takip etmiyor",
-      detail: "Profil bu hesab\u0131 takip etti ancak kar\u015f\u0131 taraf ayn\u0131 arada takibi b\u0131rakt\u0131.",
+      label: "Profil takip etti, o takibi bıraktı",
+      shortLabel: "Takipçiydi → Geri takip etmiyor",
+      detail: "Profil bu hesabı takip etti ancak karşı taraf aynı arada takibi bıraktı.",
     },
     "M->I": {
       key: "M->I", from: "M", to: "I", priority: 5, tone: "info", canCheckAccount: false,
-      label: "Profil takibi d\u00fc\u015ft\u00fc (o h\u00e2l\u00e2 takip ediyor)",
-      shortLabel: "Kar\u015f\u0131l\u0131kl\u0131 \u2192 Sadece o takip ediyor",
-      detail: "Profil takibi b\u0131rakt\u0131 veya kar\u015f\u0131 taraf profili takip\u00e7ilerinden \u00e7\u0131kard\u0131.",
+      label: "Profilin takibi bitti (o hâlâ takip ediyor)",
+      shortLabel: "Karşılıklı → Sadece o takip ediyor",
+      detail: "Profil takibi bıraktı veya karşı taraf profili takipçilerinden çıkardı.",
     },
     "O->N": {
       key: "O->N", from: "O", to: "N", priority: 6, tone: "muted", canCheckAccount: true,
-      label: "Tek tarafl\u0131 takip bitti",
-      shortLabel: "Geri takip etmiyordu \u2192 \u0130li\u015fki yok",
-      detail: "Profil takibi b\u0131rakt\u0131, kar\u015f\u0131 taraf takip\u00e7iden \u00e7\u0131kard\u0131/engelledi veya hesap donduruldu.",
+      label: "Tek taraflı takip bitti",
+      shortLabel: "Geri takip etmiyordu → İlişki yok",
+      detail: "Profil takibi bıraktı, karşı taraf takipçiden çıkardı/engelledi veya hesap donduruldu.",
     },
     "I->N": {
       key: "I->N", from: "I", to: "N", priority: 7, tone: "muted", canCheckAccount: true,
-      label: "Tek tarafl\u0131 takip\u00e7i gitti",
-      shortLabel: "Sadece o takip ediyordu \u2192 \u0130li\u015fki yok",
-      detail: "Takip\u00e7i takibi b\u0131rakt\u0131, takip\u00e7ilerden \u00e7\u0131kar\u0131ld\u0131 veya hesap donduruldu.",
+      label: "Tek taraflı takipçi gitti",
+      shortLabel: "Sadece o takip ediyordu → İlişki yok",
+      detail: "Takipçi takibi bıraktı, takipçilerden çıkarıldı veya hesap donduruldu.",
     },
     "O->I": {
       key: "O->I", from: "O", to: "I", priority: 8, tone: "info", canCheckAccount: false,
-      label: "Rol de\u011fi\u015fti (Geri takip etmeyen \u2192 Takip\u00e7i)",
-      shortLabel: "Profil takip ediyordu \u2192 Sadece o takip ediyor",
-      detail: "Kar\u015f\u0131 taraf profili takip etti, profilin onu takibi d\u00fc\u015ft\u00fc.",
+      label: "O takip etti, profilin takibi bitti",
+      shortLabel: "Profil takip ediyordu → Sadece o takip ediyor",
+      detail: "Karşı taraf profili takip etti, profilin onu takibi düştü.",
     },
     "O->M": {
       key: "O->M", from: "O", to: "M", priority: 9, tone: "good", canCheckAccount: false,
-      label: "Geri takip geldi (Kar\u015f\u0131l\u0131kl\u0131 oldu)",
-      shortLabel: "Geri takip etmiyordu \u2192 Kar\u015f\u0131l\u0131kl\u0131",
-      detail: "Profil zaten takip ediyordu, kar\u015f\u0131 taraf da geri takip etti.",
+      label: "Geri takip geldi (Karşılıklı oldu)",
+      shortLabel: "Geri takip etmiyordu → Karşılıklı",
+      detail: "Profil zaten takip ediyordu, karşı taraf da geri takip etti.",
     },
     "I->M": {
       key: "I->M", from: "I", to: "M", priority: 10, tone: "good", canCheckAccount: false,
-      label: "Profil geri takip etti (Kar\u015f\u0131l\u0131kl\u0131 oldu)",
-      shortLabel: "Takip\u00e7iydi \u2192 Kar\u015f\u0131l\u0131kl\u0131",
-      detail: "Kar\u015f\u0131 taraf takip ediyordu, profil de geri takip etti.",
+      label: "Profil geri takip etti (Karşılıklı oldu)",
+      shortLabel: "Takipçiydi → Karşılıklı",
+      detail: "Karşı taraf takip ediyordu, profil de geri takip etti.",
     },
     "N->M": {
       key: "N->M", from: "N", to: "M", priority: 11, tone: "good", canCheckAccount: false,
-      label: "Yeni kar\u015f\u0131l\u0131kl\u0131 takip",
-      shortLabel: "\u0130li\u015fki yok \u2192 Kar\u015f\u0131l\u0131kl\u0131",
-      detail: "\u0130ki taraf da birbirini takip etti (veya dondurulmu\u015f hesap geri a\u00e7\u0131ld\u0131).",
+      label: "Yeni karşılıklı takip",
+      shortLabel: "İlişki yok → Karşılıklı",
+      detail: "İki taraf da birbirini takip etti (veya dondurulmuş hesap geri açıldı).",
     },
     "N->I": {
       key: "N->I", from: "N", to: "I", priority: 12, tone: "good", canCheckAccount: false,
-      label: "Yeni takip\u00e7i (profil geri takip etmiyor)",
-      shortLabel: "\u0130li\u015fki yok \u2192 Yeni takip\u00e7i",
-      detail: "Profili yeni takip etmeye ba\u015flad\u0131, profil hen\u00fcz geri takip etmiyor.",
+      label: "Yeni takipçi (profil geri takip etmiyor)",
+      shortLabel: "İlişki yok → Yeni takipçi",
+      detail: "Profili yeni takip etmeye başladı, profil henüz geri takip etmiyor.",
     },
   };
 
@@ -4705,14 +6206,24 @@
     return { followers, following, followersSet, followingSet, mutual, notFollowingBack, notFollowedBack };
   }
 
+  /* An account's state in a snapshot, or null when it can't be told: missing from a list that was
+     read only in part doesn't mean it wasn't there. */
+  function ftKnownState(snap, id) {
+    const sets = snap._sets || (snap._sets = ftComputeSnapshotSets(snap));
+    const isFollowing = sets.followingSet.has(id);
+    const isFollower = sets.followersSet.has(id);
+    if ((!isFollowing && snap.complete?.following === false) || (!isFollower && snap.complete?.followers === false)) return null;
+    return ftRelState(isFollowing, isFollower);
+  }
+
   /* Checks if an account returned from N after previously dropping to N in earlier snapshots
      (a strong sign of temporary account deactivation/reactivation). */
   function ftFindPriorDrop(id, snapshotsUpToPrev) {
     let lastNonN = null;
     let dropped = null;
     for (const snap of snapshotsUpToPrev) {
-      const sets = snap._sets || (snap._sets = ftComputeSnapshotSets(snap));
-      const state = ftRelState(sets.followingSet.has(id), sets.followersSet.has(id));
+      const state = ftKnownState(snap, id);
+      if (state === null) continue;
       if (state !== "N") {
         lastNonN = state;
         dropped = null;
@@ -4869,16 +6380,14 @@
     const list = targetState === "O" ? lastSets.notFollowingBack
       : targetState === "I" ? lastSets.notFollowedBack
       : lastSets.mutual;
-    for (const snap of snapshotsUpToCurr) {
-      if (!snap._sets) snap._sets = ftComputeSnapshotSets(snap);
-    }
     for (const id of list) {
       let scans = 1;
       let sinceAt = last.at;
       let enteredFrom = null;
       for (let i = snapshotsUpToCurr.length - 2; i >= 0; i--) {
         const snap = snapshotsUpToCurr[i];
-        const state = ftRelState(snap._sets.followingSet.has(id), snap._sets.followersSet.has(id));
+        const state = ftKnownState(snap, id);
+        if (state === null) continue;
         if (state === targetState) {
           scans++;
           sinceAt = snap.at;
@@ -4900,13 +6409,13 @@
     let prevState = null;
     let everSeen = false;
     for (const snap of ordered) {
-      const sets = snap._sets || (snap._sets = ftComputeSnapshotSets(snap));
-      const state = ftRelState(sets.followingSet.has(id), sets.followersSet.has(id));
+      const state = ftKnownState(snap, id);
       for (const change of snap.usernameChanges || []) {
         if (String(change.id) === id) {
           events.push({ type: "username", at: snap.at, snapId: snap.id, from: change.from, to: change.to });
         }
       }
+      if (state === null) continue;
       if (!everSeen) {
         if (state !== "N") {
           everSeen = true;
@@ -4964,6 +6473,27 @@
     const following = checkSide(reported?.following, fetched?.following ?? 0, "takip edilen");
     return { followers, following, allComplete: followers && following, warnings };
   }
+
+  /* "complete", "incomplete", or "unverified" when the profile's own numbers were missing or
+     clearly too low, so that nothing says whether the lists are whole. */
+  function ftRecordStatus({ complete, reportedFollowers, reportedFollowing, followers, following }) {
+    if (!complete) return "incomplete";
+    const unsure = (reported, got) => reported === null || (typeof reported === "number" && got > reported + Math.max(3, Math.ceil(reported * 0.05)));
+    return unsure(reportedFollowers, followers) || unsure(reportedFollowing, following) ? "unverified" : "complete";
+  }
+  const ftSnapshotStatus = snap => ftRecordStatus({
+    complete: snap.complete?.followers !== false && snap.complete?.following !== false,
+    reportedFollowers: snap.reported?.followers ?? null,
+    reportedFollowing: snap.reported?.following ?? null,
+    followers: snap.followers.length,
+    following: snap.following.length,
+  });
+  const FT_STATUS_TAG = {
+    complete: { text: "Tam", tone: "good", option: "" },
+    incomplete: { text: "Eksik", tone: "warn", option: " [Eksik]" },
+    unverified: { text: "Doğrulanamadı", tone: "warn", option: " [Doğrulanamadı]" },
+  };
+  const FT_UNVERIFIED_NOTE = "Profildeki takipçi ve takip sayıları okunamadı veya listeyle uyuşmuyor; listenin tam olup olmadığı bilinmiyor.";
 
   /* Finds the latest complete snapshot strictly before targetIndex, falling back to targetIndex - 1
      if none is complete so the user can still inspect a diff with a warning. */
@@ -5143,6 +6673,46 @@
       complete: latest.complete?.followers !== false && latest.complete?.following !== false,
       totalScans: ordered.length,
     };
+  }
+
+  /* When each account was last in one of these snapshots' lists: Map of ID to time. */
+  function ftLastSeenTimes(snapshots) {
+    const seen = new Map();
+    for (const snap of snapshots) {
+      for (const id of [...(snap.followers || []), ...(snap.following || [])]) {
+        if ((seen.get(String(id)) || 0) < snap.at) seen.set(String(id), snap.at);
+      }
+    }
+    return seen;
+  }
+
+  /* Joins two records of one account. The name and marks come from the one seen last (seenA,
+     seenB: when), the follower count and account check from the one asked last. */
+  function ftJoinUserRecords(a, b, seenA = 0, seenB = 0) {
+    const names = record => Array.isArray(record.h) ? record.h : [];
+    const known = (record, seen) => Math.max(seen, ...names(record).map(pair => pair[0] || 0));
+    const timeA = known(a, seenA);
+    const timeB = known(b, seenB);
+    const [newer, older, newerAt] = timeB > timeA ? [b, a, timeB] : [a, b, timeA];
+    const joined = { ...newer };
+    const history = new Map([...names(a), ...names(b)].map(pair => [pair[0] + "|" + pair[1], pair]));
+    if (older.u && newer.u && older.u !== newer.u && ![...history.values()].some(pair => pair[1] === older.u)) {
+      history.set("older", [newerAt, older.u]);
+    }
+    if (history.size) joined.h = [...history.values()].sort((x, y) => (x[0] || 0) - (y[0] || 0)).slice(-20);
+    const counted = (older.fa || 0) > (newer.fa || 0) ? older : newer;
+    delete joined.f;
+    if (counted.fa) joined.fa = counted.fa;
+    if (typeof counted.f === "number") joined.f = counted.f;
+    /* A check from before the account was seen in a list again says nothing any more. */
+    const checked = (older.sa || 0) > (newer.sa || 0) ? older : newer;
+    delete joined.s;
+    delete joined.sa;
+    if (checked.s && (checked.sa || 0) >= Math.max(seenA, seenB)) {
+      joined.s = checked.s;
+      joined.sa = checked.sa;
+    }
+    return joined;
   }
 
   const ftStore = {
@@ -5413,38 +6983,12 @@
 
         const existingUsers = await ftStore.getUsers(pid);
         const mergedUsers = { ...existingUsers };
+        const seenHere = ftLastSeenTimes(await ftStore.getAllSnapshots(pid));
+        const seenInBackup = ftLastSeenTimes((bundle.snapshots || []).filter(snap => snap?.id).map(ftStripSnapshot));
         for (const [uid, record] of Object.entries(bundle.users || {})) {
           if (!record || typeof record !== "object") continue;
           const prev = mergedUsers[uid];
-          if (!prev) {
-            mergedUsers[uid] = { ...record };
-          } else {
-            const history = [...(Array.isArray(prev.h) ? prev.h : []), ...(Array.isArray(record.h) ? record.h : [])];
-            const uniqH = [];
-            const seenH = new Set();
-            for (const pair of history.sort((a, b) => (a[0] || 0) - (b[0] || 0))) {
-              const key = pair[0] + "|" + pair[1];
-              if (!seenH.has(key)) {
-                seenH.add(key);
-                uniqH.push(pair);
-              }
-            }
-            mergedUsers[uid] = {
-              ...prev,
-              ...record,
-              ...(uniqH.length ? { h: uniqH.slice(-20) } : {}),
-            };
-            /* The newer follower count wins, whichever side it is on. */
-            if ((prev.fa || 0) > (record.fa || 0)) {
-              mergedUsers[uid].fa = prev.fa;
-              if (typeof prev.f === "number") mergedUsers[uid].f = prev.f;
-              else delete mergedUsers[uid].f;
-            }
-            if ((prev.sa || 0) > (record.sa || 0)) {
-              mergedUsers[uid].s = prev.s;
-              mergedUsers[uid].sa = prev.sa;
-            }
-          }
+          mergedUsers[uid] = prev ? ftJoinUserRecords(prev, record, seenHere.get(uid), seenInBackup.get(uid)) : { ...record };
         }
         await ftStore.saveUsers(pid, mergedUsers);
 
@@ -5492,12 +7036,15 @@
 
   /* ---------- Follow tracker: Instagram API client ---------- */
 
-  const FT_SPEED_MODES = {
-    fast: { key: "fast", label: "H\u0131zl\u0131", pageSize: 200, delayRange: [250, 450], breatherEvery: 15, breatherRange: [2000, 3500], estSecPerPage: 1.7 },
-    balanced: { key: "balanced", label: "Dengeli", pageSize: 200, delayRange: [700, 1100], breatherEvery: 15, breatherRange: [5000, 8000], estSecPerPage: 2.5 },
-    safe: { key: "safe", label: "G\u00fcvenli", pageSize: 200, delayRange: [1400, 2200], breatherEvery: 15, breatherRange: [8000, 14000], estSecPerPage: 3.7 },
-  };
-  const FT_SPEED_KEY = "instagramDownloader.ftSpeed";
+  /* How fast requests follow each other; ftChoosePace picks one. */
+  const FT_PACES = [
+    { delayRange: [250, 450], breatherEvery: 15, breatherRange: [2000, 3500], countDelayRange: [900, 1500], estSecPerPage: 1.7 },
+    { delayRange: [700, 1100], breatherEvery: 15, breatherRange: [5000, 8000], countDelayRange: [1800, 2800], estSecPerPage: 2.5 },
+    { delayRange: [1400, 2200], breatherEvery: 15, breatherRange: [8000, 14000], countDelayRange: [3000, 4500], estSecPerPage: 3.7 },
+  ];
+  /* When Instagram last limited the requests, and how long later scans start slower because of it. */
+  const FT_LIMITED_KEY = "instagramDownloader.ftLimitedAt";
+  const FT_LIMITED_MS = 6 * 60 * 60 * 1000;
   /* Instagram gives up to 200 followed accounts per page (more is refused), but never more than
      about 25 followers. */
   const FT_PAGE_SIZE = 200;
@@ -5511,6 +7058,11 @@
   const FT_READING_PAGE_BUDGET = 400;
   /* Accounts that seem to have left since the last record, looked up one by one per list. */
   const FT_RECHECK_MAX = 60;
+  /* Between two readings the last record's accounts that are still missing are searched for by name
+     instead, when they are at most this many per page of a reading: a search is a small, quick
+     request, and a reading finds only a part of them. */
+  const FT_SEARCHES_PER_PAGE = 2;
+  const FT_SEARCH_MAX = 300;
   const FT_PAGE_SAFETY_LIMIT = 2000;
   const FT_BACKOFF_MS = [15000, 30000, 60000];
   const FT_LARGE_ACCOUNT_THRESHOLD = 4000;
@@ -5528,20 +7080,23 @@
     .join(":");
   let ftWwwClaim = null;
 
-  function ftGetSpeedMode() {
+  function ftRememberLimit() {
     try {
-      const saved = localStorage.getItem(FT_SPEED_KEY);
-      if (saved && FT_SPEED_MODES[saved]) return FT_SPEED_MODES[saved];
+      localStorage.setItem(FT_LIMITED_KEY, String(Date.now()));
     } catch (ignored) {}
-    return FT_SPEED_MODES.fast;
   }
 
-  function ftSetSpeedMode(key) {
-    if (!FT_SPEED_MODES[key]) return;
+  /* One step slower for lists that take many requests, and one after a recent limit. During a scan
+     a limit slows it down further (slowDown). */
+  function ftChoosePace(accounts = 0, now = Date.now()) {
+    let limitedAt = 0;
     try {
-      localStorage.setItem(FT_SPEED_KEY, key);
+      limitedAt = Number(localStorage.getItem(FT_LIMITED_KEY)) || 0;
     } catch (ignored) {}
+    const recent = limitedAt > 0 && now - limitedAt < FT_LIMITED_MS;
+    return FT_PACES[(accounts >= FT_LARGE_ACCOUNT_THRESHOLD ? 1 : 0) + (recent ? 1 : 0)];
   }
+  const ftAccountTotal = meta => (meta?.reportedFollowers || 0) + (meta?.reportedFollowing || 0);
 
   function ftReadCookie(name) {
     const cookie = typeof document !== "undefined" && typeof document.cookie === "string" ? document.cookie : "";
@@ -5724,11 +7279,15 @@
 
   let ftCachedViewerId = null;
   let ftVerifiedViewerInTab = false;
+  /* Instagram's pages also give the viewer a 17-digit ID of Facebook's kind (1784..., as actorID),
+     which is not the account's ID and matches no profile. */
+  const ftIsAccountId = id => /^[1-9]\d*$/.test(String(id || "")) && !/^1784\d{13}$/.test(String(id));
+
   function ftExtractViewerIdFromText(text) {
     if (!text) return null;
     const regex = /"(?:viewerId|USER_ID|ACCOUNT_ID|actorID|ds_user_id)"\s*:\s*"(\d+)"/g;
     for (const m of text.matchAll(regex)) {
-      if (m[1] && m[1] !== "0") return m[1];
+      if (ftIsAccountId(m[1])) return m[1];
     }
     return null;
   }
@@ -5803,7 +7362,7 @@
     } catch (ignored) {}
     try {
       const stored = localStorage.getItem(FT_VIEWER_KEY);
-      if (stored && /^\d+$/.test(stored)) {
+      if (ftIsAccountId(stored)) {
         ftCachedViewerId = stored;
         return stored;
       }
@@ -5913,15 +7472,25 @@
     return "Tema: Oto (" + (effective === "light" ? "A\u00e7\u0131k" : "Koyu") + ")";
   }
 
+  /* Shows the mode as an icon with its name beside it; the gallery pages hide the name. */
+  function ftShowThemeMode(doc, btn, mode, effective) {
+    const label = ftThemeButtonLabel(mode, effective);
+    const name = doc.createElement("span");
+    name.textContent = label;
+    btn.textContent = "";
+    btn.append(icon(doc, mode), name);
+    btn.dataset.ftThemeBtn = mode;
+    btn.setAttribute("aria-label", label);
+    btn.title = label + "\nDe\u011fi\u015ftirmek i\u00e7in t\u0131kla: Oto (Instagram ile ayn\u0131) / A\u00e7\u0131k / Koyu";
+  }
+
   function ftMakeThemeButton(doc) {
     const btn = doc.createElement("button");
     btn.type = "button";
     btn.className = "ft-btn";
-    btn.dataset.ftThemeBtn = "1";
     const refresh = () => {
       const { mode, effective } = ftApplyTheme(doc);
-      btn.textContent = ftThemeButtonLabel(mode, effective);
-      btn.title = "Tema de\u011fi\u015ftir: Oto (Instagram ile ayn\u0131) / A\u00e7\u0131k / Koyu";
+      ftShowThemeMode(doc, btn, mode, effective);
     };
     btn.addEventListener("click", () => {
       const cur = ftGetThemeMode();
@@ -6017,7 +7586,8 @@
     let following = html.match(/"edge_follow"\s*:\s*\{\s*"count"\s*:\s*(\d+)/)?.[1] ??
       html.match(/"following_count"\s*:\s*(\d+)/)?.[1] ?? null;
     if (followers === null || following === null) {
-      const meta = html.match(/<meta[^>]+(?:name|property)=["'](?:description|og:description)["'][^>]+content=["']([^"']+)["']/i)?.[1] || "";
+      /* Decoded first: as "Takip&#xe7;i", the followers' word would read as the one for following. */
+      const meta = ftDecodeHtmlEntities(html.match(/<meta[^>]+(?:name|property)=["'](?:description|og:description)["'][^>]+content=["']([^"']+)["']/i)?.[1] || "");
       const parseNum = raw => {
         if (!raw) return null;
         const clean = raw.replace(/[.,\s]/g, "");
@@ -6105,7 +7675,7 @@
     const clean = ftNormalizeUsernameInput(username);
     if (!clean) throw new Error("Ge\u00e7erli bir kullan\u0131c\u0131 ad\u0131 gir.");
     const hint = ftLoadProfileHint(clean);
-    let viewerId = (await ftEnsureViewerId()) || hint?.viewerId || null;
+    let viewerId = (await ftEnsureViewerId()) || (ftIsAccountId(hint?.viewerId) ? hint.viewerId : null);
     const headers = ftApiHeaders();
     const diag = [];
     let authFailures = 0;
@@ -6274,14 +7844,14 @@
       } catch (ignored) {}
     };
     const waitTick = ms => options.fast ? Promise.resolve() : waitIn(tab, ms);
-    const speed = options.speed && FT_SPEED_MODES[options.speed] ? FT_SPEED_MODES[options.speed] : ftGetSpeedMode();
+    const pace = options.pace || ftChoosePace();
     const controller = {
       get paused() { return paused; },
       get cancelled() { return cancelled; },
-      pageSize: options.pageSize || speed.pageSize || FT_PAGE_SIZE,
-      delayRange: options.delayRange ? [...options.delayRange] : [...speed.delayRange],
-      breatherEvery: options.breatherEvery ?? speed.breatherEvery ?? 15,
-      breatherRange: options.breatherRange ? [...options.breatherRange] : [...(speed.breatherRange || [2000, 3500])],
+      pageSize: options.pageSize || FT_PAGE_SIZE,
+      delayRange: options.delayRange ? [...options.delayRange] : [...pace.delayRange],
+      breatherEvery: options.breatherEvery ?? pace.breatherEvery,
+      breatherRange: options.breatherRange ? [...options.breatherRange] : [...pace.breatherRange],
       backoffSchedule: options.backoffSchedule || FT_BACKOFF_MS,
       requestCount: 0,
       breathersTaken: 0,
@@ -6298,6 +7868,7 @@
         }
       },
       slowDown() {
+        ftRememberLimit();
         const [minD, maxD] = controller.delayRange;
         controller.delayRange = [
           Math.min(2000, Math.max(1000, Math.round(minD * 2.5))),
@@ -6362,14 +7933,12 @@
   const FT_COUNT_SAVE_EVERY = 20;
   /* At most this many accounts that left are checked by themselves after a scan; the rest on a click. */
   const FT_AUTO_STATUS_CHECKS = 40;
-  const FT_COUNT_DELAYS = { fast: [900, 1500], balanced: [1800, 2800], safe: [3000, 4500] };
 
   const ftNeedsFollowerCount = (record, now = Date.now()) => !!record && !(now - (record.fa || 0) < FT_COUNT_MAX_AGE);
 
-  function ftEstimateCountMinutes(total, speedKey) {
-    const speed = FT_SPEED_MODES[speedKey] || FT_SPEED_MODES.fast;
+  function ftEstimateCountMinutes(total, pace = ftChoosePace()) {
     const middle = range => (range[0] + range[1]) / 2;
-    const ms = total * (middle(FT_COUNT_DELAYS[speed.key]) + 400) + Math.floor(total / speed.breatherEvery) * middle(speed.breatherRange);
+    const ms = total * (middle(pace.countDelayRange) + 400) + Math.floor(total / pace.breatherEvery) * middle(pace.breatherRange);
     return Math.max(1, Math.round(ms / 60000));
   }
 
@@ -6427,7 +7996,10 @@
           if (attempt >= controller.backoffSchedule.length) {
             throw new Error((limited ? "Instagram h\u0131z s\u0131n\u0131r\u0131na tak\u0131ld\u0131." : "Instagram yan\u0131t vermedi.") + " Al\u0131nan say\u0131lar kaydedildi; kalanlar\u0131 daha sonra alabilirsin.");
           }
-          if (limited) controller.delayRange = controller.delayRange.map(ms => Math.min(8000, ms * 2));
+          if (limited) {
+            ftRememberLimit();
+            controller.delayRange = controller.delayRange.map(ms => Math.min(8000, ms * 2));
+          }
           await controller.sleep(controller.backoffSchedule[attempt], progress, limited ? "Instagram h\u0131z s\u0131n\u0131r\u0131, yava\u015flat\u0131ld\u0131" : "Instagram yan\u0131t vermedi");
         }
         /* An answer without a count isn't stored, so it is asked again next time. Many in a row
@@ -6473,42 +8045,91 @@
   /* Whether a finished reading of a list skipped accounts. The rows it gave, repeats included, say
      how many accounts the list holds; the profile's number can be higher, as it counts accounts
      that aren't shown. A further reading that finds nobody new ends it. */
+  function ftReadingTarget(listState, expected) {
+    const rows = listState.readingRows || 0;
+    return typeof expected === "number" ? Math.min(expected, rows) : rows;
+  }
   function ftNeedsAnotherReading(listState, expected) {
-    const target = typeof expected === "number" ? Math.min(expected, listState.readingRows || 0) : listState.readingRows || 0;
+    const target = ftReadingTarget(listState, expected);
     const reading = listState.reading || 1;
     return !listState.cutOff && listState.usersMap.size < target && reading < FT_MAX_READINGS &&
       (reading === 1 || listState.readingNew > 0) && listState.page + (listState.readingPages || 0) <= FT_READING_PAGE_BUDGET;
   }
 
-  /* Accounts in the profile's last record that a scan didn't find may only have been skipped:
-     each is searched for in the list by name before it counts as gone. */
-  async function ftRecheckLost(meta, followersMap, followingMap, controller) {
-    const result = { asked: 0, found: 0 };
-    const profile = (await ftStore.getProfiles())[meta.id];
-    const last = profile?.lastSummary ? await ftStore.getSnapshot(meta.id, profile.lastSummary.snapId) : null;
-    if (!last) return result;
-    const users = await ftStore.getUsers(meta.id);
-    const lost = [["followers", followersMap], ["following", followingMap]].flatMap(([kind, map]) =>
-      (last[kind] || []).filter(id => !map.has(id) && users[id]?.u).slice(0, FT_RECHECK_MAX).map(id => ({ kind, map, id, username: users[id].u })));
-    for (const [index, { kind, map, id, username }] of lost.entries()) {
-      const progress = { phase: "verify", step: 2, fetched: index, expected: lost.length, page: index + 1 };
+  /* Gives both lists the accounts of the profile's last record, to know whom to search for. */
+  async function ftLoadPreviousLists(ctx) {
+    const profile = (await ftStore.getProfiles())[ctx.meta.id];
+    const last = profile?.lastSummary ? await ftStore.getSnapshot(ctx.meta.id, profile.lastSummary.snapId) : null;
+    const users = last ? await ftStore.getUsers(ctx.meta.id) : {};
+    for (const kind of ["followers", "following"]) {
+      ctx[kind].previous = (last?.[kind] || []).filter(id => users[id]?.u).map(id => ({ id, username: users[id].u }));
+    }
+  }
+
+  /* The last record's accounts that the list lacks and that weren't searched for yet. */
+  const ftMissingSinceLast = listState =>
+    (listState.previous || []).filter(({ id }) => !listState.usersMap.has(id) && !listState.searched?.has(id));
+
+  /* Searches a list by name for accounts and adds those that are in it. Stops early when Instagram
+     refuses, or when enough() says so. */
+  async function ftSearchInList(userId, kind, listState, accounts, controller, describe, enough = () => false) {
+    const result = { asked: 0, found: 0, refused: false };
+    listState.searched = listState.searched || new Set();
+    for (const [index, { id, username }] of accounts.entries()) {
+      if (enough()) break;
+      const progress = describe(index);
       controller.assertSameAccount?.();
       await controller.waitIfPaused(progress);
-      controller.notify({ ...progress, message: "Listeden \u00e7\u0131km\u0131\u015f g\u00f6r\u00fcnenler do\u011frulan\u0131yor: " + (index + 1) + " / " + lost.length });
-      const response = await fetch("/api/v1/friendships/" + encodeURIComponent(meta.id) + "/" + kind +
+      controller.notify(progress);
+      const response = await fetch("/api/v1/friendships/" + encodeURIComponent(userId) + "/" + kind +
         "/?count=12&query=" + encodeURIComponent(username) + "&search_surface=follow_list_page",
         { credentials: "same-origin", headers: ftApiHeaders() }).catch(() => null);
       const parsed = response ? await ftParseApiResponse(response) : null;
-      if (!parsed || parsed.errorKind === "rate_limit" || parsed.errorKind === "auth") break;
-      result.asked++;
-      const user = (parsed.data?.users || []).find(item => ftExtractUserIdentities(item).ids.includes(id));
-      if (user) {
-        map.set(id, { ...ftListEntry(user), pk: id });
-        result.found++;
+      controller.assertSameAccount?.();
+      if (!parsed || parsed.errorKind === "rate_limit" || parsed.errorKind === "auth") {
+        if (parsed?.errorKind === "rate_limit") controller.slowDown?.();
+        result.refused = true;
+        break;
       }
-      await controller.sleep(250, progress);
+      result.asked++;
+      /* Without a list in the answer nothing is known about the account: it may be asked again. */
+      if (parsed.ok && Array.isArray(parsed.data?.users)) {
+        listState.searched.add(id);
+        const user = parsed.data.users.find(item => ftExtractUserIdentities(item).ids.includes(id));
+        if (user) {
+          listState.usersMap.set(id, { ...ftListEntry(user), pk: id });
+          result.found++;
+        }
+      }
+      controller.requestCount = (controller.requestCount || 0) + 1;
+      await controller.sleep(Math.max(250, controller.delayRange[0]), progress);
+      if (controller.breatherEvery > 0 && (index + 1) % (controller.breatherEvery * 2) === 0) {
+        const [minPause, maxPause] = controller.breatherRange;
+        await controller.sleep(minPause + Math.random() * (maxPause - minPause), progress, "H\u0131z s\u0131n\u0131r\u0131ndan ka\u00e7\u0131nmak i\u00e7in k\u0131sa mola");
+      }
     }
     return result;
+  }
+
+  /* Accounts in the profile's last record that a scan didn't find may only have been skipped:
+     each is searched for in the list by name before it counts as gone. */
+  async function ftRecheckLost(ctx, controller) {
+    const total = { asked: 0, found: 0 };
+    const queues = ["followers", "following"].map(kind => [kind, ftMissingSinceLast(ctx[kind]).slice(0, FT_RECHECK_MAX)]);
+    const expected = queues.reduce((sum, [, accounts]) => sum + accounts.length, 0);
+    let before = 0;
+    for (const [kind, accounts] of queues) {
+      const start = before;
+      const result = await ftSearchInList(ctx.meta.id, kind, ctx[kind], accounts, controller, index => ({
+        phase: "verify", step: 2, fetched: start + index, expected, page: start + index + 1,
+        message: "Listeden \u00e7\u0131km\u0131\u015f g\u00f6r\u00fcnenler do\u011frulan\u0131yor: " + (start + index + 1) + " / " + expected,
+      }));
+      total.asked += result.asked;
+      total.found += result.found;
+      if (result.refused) break;
+      before += accounts.length;
+    }
+    return total;
   }
 
   async function ftFetchFriendshipList(userId, kind, expected, controller, state) {
@@ -6609,7 +8230,12 @@
       else listState.emptyPages = 0;
 
       const nextCursor = data.next_max_id ? String(data.next_max_id) : null;
-      if (listState.page >= FT_PAGE_SAFETY_LIMIT) {
+      /* In a further reading, the rest of the pages can't add anything to a list that is whole. */
+      const whole = (listState.reading || 1) > 1 && listState.usersMap.size >= listState.target;
+      if (whole) {
+        listState.nextMaxId = null;
+        listState.done = true;
+      } else if (listState.page >= FT_PAGE_SAFETY_LIMIT) {
         listState.pageLimitHit = true;
         listState.nextMaxId = null;
         listState.done = true;
@@ -6617,15 +8243,32 @@
         /* A page address seen before, or empty pages while more are promised: the list was cut off. */
         listState.cutOff = !!nextCursor && data.has_more !== false;
         listState.nextMaxId = null;
-        if (ftNeedsAnotherReading(listState, expected)) {
+        const again = ftNeedsAnotherReading(listState, expected);
+        const searchLimit = Math.min(FT_SEARCH_MAX, listState.readingPages * FT_SEARCHES_PER_PAGE);
+        listState.target = ftReadingTarget(listState, expected);
+        const isWhole = () => listState.usersMap.size >= listState.target;
+        /* The state belongs to what comes after the searches, so a scan stopped during them goes on
+           from there. */
+        if (again) {
           listState.reading = (listState.reading || 1) + 1;
           listState.readingPages = listState.readingRows = listState.readingNew = listState.emptyPages = 0;
           listState.seenCursors = new Set();
+        } else {
+          listState.done = true;
+        }
+        /* Also when the page budget allows no further reading: a large list gets whole only so. */
+        const missing = listState.cutOff || isWhole() ? [] : ftMissingSinceLast(listState);
+        if (missing.length && missing.length <= searchLimit) {
+          await ftSearchInList(userId, kind, listState, missing, controller, index => ({
+            phase: kind, fetched: listState.usersMap.size, expected, page: listState.page,
+            message: label + ": \u00f6nceki kay\u0131ttaki eksikler isimle aran\u0131yor (" + (index + 1) + " / " + missing.length + ")...",
+          }), isWhole);
+        }
+        if (again && isWhole()) listState.done = true;
+        if (!listState.done) {
           const pageCtx = { phase: kind, fetched: listState.usersMap.size, expected, page: listState.page };
           controller.notify({ ...pageCtx, message: label + ": Instagram'\u0131n atlad\u0131\u011f\u0131 hesaplar aran\u0131yor (" + listState.reading + ". tur)..." });
           await controller.sleep(controller.delayRange[1], pageCtx);
-        } else {
-          listState.done = true;
         }
       } else {
         listState.seenCursors.add(nextCursor);
@@ -6845,6 +8488,7 @@
           throw new Error("Bu hesap gizli ve takip etmiyorsun; takip\u00e7i/takip listesi al\u0131namaz.");
         }
       }
+      if (!ctx.followers.previous) await ftLoadPreviousLists(ctx);
       if (!ctx.followers.done) {
         await ftFetchFriendshipList(ctx.meta.id, "followers", ctx.meta.reportedFollowers, controller, ctx.followers);
       }
@@ -6857,7 +8501,7 @@
       let verifyInfo = { ran: false, fixed: 0, methods: [], showManyStatus: null };
       if (!controller.cancelled) {
         verifyInfo = await ftVerifyFriendships(ctx.meta, ctx.followers.usersMap, ctx.following.usersMap, controller);
-        verifyInfo.recheck = await ftRecheckLost(ctx.meta, ctx.followers.usersMap, ctx.following.usersMap, controller);
+        verifyInfo.recheck = await ftRecheckLost(ctx, controller);
       }
       const followersUsers = [...ctx.followers.usersMap.values()];
       const followingUsers = [...ctx.following.usersMap.values()];
@@ -6869,6 +8513,7 @@
         reportedFollowers: ctx.meta.reportedFollowers,
         reportedFollowing: ctx.meta.reportedFollowing,
         readings: { followers: ctx.followers.reading || 1, following: ctx.following.reading || 1 },
+        searchedByName: { followers: ctx.followers.searched?.size || 0, following: ctx.following.searched?.size || 0 },
         identityMerges,
         verify: verifyInfo,
       });
@@ -7039,7 +8684,7 @@
     if (page?.status === 404 || ftIsErrorPage(html) || (owner && owner !== String(id))) {
       return {
         status: "gone",
-        label: "Hesap kapalı",
+        label: "Hesaba erişilemiyor",
         detail: "Instagram bu hesabı artık göstermiyor: dondurulmuş veya silinmiş. Seni engellediyse de böyle görünebilir.",
       };
     }
@@ -7067,17 +8712,17 @@
     "--ft-btn-danger-text:#fca5a5;--ft-btn-danger-bg:rgba(248,113,113,.08);--ft-btn-danger-hover:rgba(248,113,113,.16);--ft-btn-danger-border:rgba(248,113,113,.32);",
     "}",
     ":root[data-ft-theme='light']{",
-    "--ft-bg:#fafafa;--ft-surface:#ffffff;--ft-surface-alt:#f3f4f6;--ft-surface-hover:#f5f7fa;--ft-surface-head:#f4f5f7;",
+    "--ft-bg:#f8f9fb;--ft-surface:#ffffff;--ft-surface-alt:#f3f4f6;--ft-surface-hover:#f5f7fa;--ft-surface-head:#f4f5f7;",
     "--ft-border:#e2e5ea;--ft-border-soft:#e8ebef;--ft-border-strong:#cbd2dc;--ft-input-bg:#ffffff;--ft-input-border:#d1d5db;",
     "--ft-btn-bg:#ffffff;--ft-btn-hover:#f3f4f6;--ft-text:#1f2937;--ft-strong:#111827;--ft-muted:#5b6472;--ft-subtext:#374151;",
-    "--ft-link:#0064e0;--ft-primary:#0095f6;--ft-primary-hover:#007bd1;--ft-active-bg:#eff6ff;--ft-active-border:#3b82f6;",
+    "--ft-link:#0064e0;--ft-primary:#0064e0;--ft-primary-hover:#0056c2;--ft-active-bg:#eff6ff;--ft-active-border:#3b82f6;",
     "--ft-chip-bg:#ffffff;--ft-chip-hover:#f3f4f6;--ft-chip-border:#d5dae2;--ft-chip-active-bg:rgba(0,149,246,.14);",
     "--ft-tab-hover:#eceff4;--ft-badge-bg:rgba(17,24,39,.08);--ft-badge-active:rgba(255,255,255,.26);",
     "--ft-prog-track:#e5e7eb;--ft-toast-bg:#111827;--ft-toast-border:#1f2937;--ft-toast-text:#ffffff;",
     "--ft-modal-bg:rgba(15,23,42,.48);--ft-selected-row:rgba(0,149,246,.1);",
     "--ft-crit-bg:rgba(225,29,72,.1);--ft-crit-border:rgba(225,29,72,.35);--ft-crit-text:#be123c;--ft-crit-banner:#881337;",
     "--ft-dang-bg:rgba(220,38,38,.1);--ft-dang-border:rgba(220,38,38,.32);--ft-dang-text:#b91c1c;--ft-dang-banner:#7f1d1d;",
-    "--ft-warn-bg:rgba(217,119,6,.11);--ft-warn-border:rgba(217,119,6,.35);--ft-warn-text:#b45309;--ft-warn-banner:#78350f;",
+    "--ft-warn-bg:rgba(217,119,6,.11);--ft-warn-border:rgba(217,119,6,.35);--ft-warn-text:#92400e;--ft-warn-banner:#78350f;",
     "--ft-info-bg:rgba(37,99,235,.1);--ft-info-border:rgba(37,99,235,.3);--ft-info-text:#1d4ed8;--ft-info-banner:#1e3a8a;",
     "--ft-good-bg:rgba(5,150,105,.1);--ft-good-border:rgba(5,150,105,.32);--ft-good-text:#047857;--ft-good-banner:#065f46;",
     "--ft-mute-bg:rgba(100,116,139,.12);--ft-mute-text:#475569;",
@@ -7089,23 +8734,25 @@
     "body{margin:0;background:var(--ft-bg);color:var(--ft-text);font:14px/1.45 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}",
     "a{color:var(--ft-link);text-decoration:none}",
     "a:hover{text-decoration:underline}",
-    "main{max-width:1240px;margin:0 auto;padding:24px 24px 80px}",
-    ".ft-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px;margin-bottom:20px}",
+    "main{max-width:1600px;margin:auto;padding:20px clamp(16px,3vw,44px) 80px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}",
+    ".ft-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}",
     ".ft-title-group{display:flex;flex-direction:column;gap:4px;min-width:0}",
-    ".ft-crumb{font-size:13px;color:var(--ft-muted);display:inline-flex;align-items:center;gap:6px;cursor:pointer;width:max-content}",
+    ".ft-crumb{appearance:none;border:0;background:none;padding:0;font-family:inherit;font-size:13px;color:var(--ft-muted);display:inline-flex;align-items:center;gap:6px;cursor:pointer;width:max-content}",
     ".ft-crumb:hover{color:var(--ft-strong)}",
-    "h1{margin:0;font-size:22px;font-weight:700;color:var(--ft-strong);display:flex;align-items:center;flex-wrap:wrap;gap:10px}",
+    "h1{margin:0;font-size:24px;font-weight:700;color:var(--ft-strong);display:flex;align-items:center;flex-wrap:wrap;gap:10px}",
     "h1 .ft-sub{font-size:14px;font-weight:400;color:var(--ft-muted)}",
     ".ft-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}",
-    ".ft-btn{appearance:none;border:1px solid var(--ft-border);background:var(--ft-btn-bg);color:var(--ft-text);border-radius:10px;padding:8px 14px;font:600 13px/1 inherit;cursor:pointer;display:inline-flex;align-items:center;gap:6px;transition:background .15s,border-color .15s,opacity .15s}",
+    ".ft-btn{appearance:none;border:1px solid var(--ft-border);background:var(--ft-btn-bg);color:var(--ft-text);border-radius:10px;padding:8px 14px;font-family:inherit;font-size:13px;font-weight:600;line-height:1.2;cursor:pointer;display:inline-flex;align-items:center;gap:6px;transition:background .15s,border-color .15s,opacity .15s}",
     ".ft-btn:hover:not(:disabled){background:var(--ft-btn-hover);border-color:var(--ft-border-strong)}",
+    ".ft-btn svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}",
+    "[data-ft-theme-btn='auto'] path:last-child{fill:currentColor}",
     ".ft-btn:disabled{opacity:.45;cursor:not-allowed}",
     ".ft-btn.primary{background:var(--ft-primary);border-color:var(--ft-primary);color:#fff}",
     ".ft-btn.primary:hover:not(:disabled){background:var(--ft-primary-hover);border-color:var(--ft-primary-hover)}",
     ".ft-btn.danger{color:var(--ft-btn-danger-text);border-color:var(--ft-btn-danger-border);background:var(--ft-btn-danger-bg)}",
     ".ft-btn.danger:hover:not(:disabled){background:var(--ft-btn-danger-hover)}",
     ".ft-btn.sm{padding:5px 10px;font-size:12px;border-radius:8px}",
-    ".ft-input,.ft-select{background:var(--ft-input-bg);border:1px solid var(--ft-input-border);color:var(--ft-strong);border-radius:10px;padding:8px 12px;font:13px inherit;outline:none}",
+    ".ft-input,.ft-select{background:var(--ft-input-bg);border:1px solid var(--ft-input-border);color:var(--ft-strong);border-radius:10px;padding:8px 12px;font-family:inherit;font-size:13px;outline:none}",
     ".ft-input:focus,.ft-select:focus{border-color:var(--ft-active-border)}",
     ".ft-banner{border-radius:12px;padding:12px 16px;margin-bottom:12px;border:1px solid var(--ft-border);background:var(--ft-surface);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}",
     ".ft-banner.critical{background:var(--ft-crit-bg);border-color:var(--ft-crit-border);color:var(--ft-crit-banner)}",
@@ -7114,37 +8761,47 @@
     ".ft-banner.good{background:var(--ft-good-bg);border-color:var(--ft-good-border);color:var(--ft-good-banner)}",
     ".ft-banner.info{background:var(--ft-info-bg);border-color:var(--ft-info-border);color:var(--ft-info-banner)}",
     ".ft-banner-body{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}",
+    ".ft-banner.slim{padding:7px 14px;margin-bottom:10px}",
+    ".ft-banner.slim .ft-banner-body{flex-direction:row;flex-wrap:wrap;align-items:baseline;gap:2px 10px}",
     ".ft-banner-title{font-weight:700;font-size:14px}",
     ".ft-banner-desc{font-size:12.5px;opacity:.92}",
-    ".ft-banner-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}",
     ".ft-progress-bar{width:100%;height:7px;background:var(--ft-prog-track);border-radius:999px;overflow:hidden;margin-top:6px}",
     ".ft-progress-fill{height:100%;background:linear-gradient(90deg,#3b82f6,#60a5fa);border-radius:999px;transition:width .25s ease}",
-    ".ft-compare{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 14px;background:var(--ft-surface);border:1px solid var(--ft-border);border-radius:12px;margin-bottom:14px}",
-    ".ft-compare label{font-size:12px;color:var(--ft-muted);font-weight:600}",
+    ".ft-compare{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 12px;background:var(--ft-surface);border:1px solid var(--ft-border);border-radius:12px;margin-bottom:12px}",
+    ".ft-compare label{display:inline-flex;align-items:center;flex-wrap:wrap;gap:8px;max-width:100%;font-size:12px;color:var(--ft-muted);font-weight:600}",
     ".ft-compare select{max-width:340px}",
-    ".ft-compare .ft-arrow{color:var(--ft-muted);font-weight:700;padding:0 2px}",
-    ".ft-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:18px}",
-    ".ft-kpi{background:var(--ft-surface);border:1px solid var(--ft-border);border-radius:12px;padding:14px 16px;cursor:pointer;transition:border-color .15s,background .15s}",
+    ".ft-kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-bottom:10px}",
+    ".ft-kpi{appearance:none;position:relative;display:flex;flex-direction:column;align-items:flex-start;width:100%;text-align:left;font:inherit;color:inherit;background:var(--ft-surface);border:1px solid var(--ft-border);border-radius:12px;padding:12px 14px;cursor:pointer;transition:border-color .15s,background .15s}",
     ".ft-kpi:hover{background:var(--ft-surface-hover);border-color:var(--ft-border-strong)}",
     ".ft-kpi.active{border-color:var(--ft-active-border);background:var(--ft-active-bg)}",
-    ".ft-kpi-label{font-size:12px;color:var(--ft-muted);font-weight:600;margin-bottom:6px}",
-    ".ft-kpi-val{font-size:24px;font-weight:700;color:var(--ft-strong);display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}",
-    ".ft-kpi-sub{font-size:12px;color:var(--ft-muted);margin-top:4px}",
+    ".ft-kpi-label{display:block;font-size:13px;color:var(--ft-muted);font-weight:600;margin:0 18px 4px 0;flex:1}",
+    ".ft-kpi-val{font-size:26px;font-weight:700;color:var(--ft-strong);display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}",
+    ".ft-kpi-sub{display:block;font-size:13px;color:var(--ft-muted);margin-top:2px}",
     ".ft-delta{font-size:12px;font-weight:700;padding:2px 7px;border-radius:999px}",
     ".ft-delta.pos{background:var(--ft-good-bg);color:var(--ft-good-text)}",
     ".ft-delta.neg{background:var(--ft-dang-bg);color:var(--ft-dang-text)}",
     ".ft-delta.zero{background:var(--ft-mute-bg);color:var(--ft-muted)}",
-    ".ft-tabs{display:flex;flex-wrap:wrap;gap:6px;border-bottom:1px solid var(--ft-border);padding-bottom:10px;margin-bottom:14px}",
-    ".ft-tab{appearance:none;border:1px solid transparent;background:transparent;color:var(--ft-muted);border-radius:999px;padding:7px 13px;font:600 13px/1 inherit;cursor:pointer;display:inline-flex;align-items:center;gap:6px}",
+    ".ft-tabs{display:flex;flex-wrap:wrap;gap:6px;border-bottom:1px solid var(--ft-border);margin-bottom:10px}",
+    ".ft-tab{appearance:none;border:0;border-bottom:2px solid transparent;transition:color .15s,border-color .15s;background:transparent;color:var(--ft-muted);padding:9px 13px;font-family:inherit;font-size:14px;font-weight:600;line-height:1.2;cursor:pointer;display:inline-flex;align-items:center;gap:6px}",
     ".ft-tab:hover{color:var(--ft-strong);background:var(--ft-tab-hover)}",
-    ".ft-tab.active{background:var(--ft-primary);color:#fff}",
+    ".ft-tab.active{color:var(--ft-link);border-color:currentColor}",
     ".ft-tab .ft-badge-num{font-size:11px;padding:1px 6px;border-radius:999px;background:var(--ft-badge-bg)}",
-    ".ft-tab.active .ft-badge-num{background:var(--ft-badge-active)}",
-    ".ft-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:12px}",
-    ".ft-toolbar .ft-search{flex:1;min-width:220px}",
+    ".ft-tab.active .ft-badge-num{background:var(--ft-chip-active-bg)}",
+    ".ft-toolbar,.ft-traits,.ft-tags,.ft-list-heading{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}",
+    ".ft-toolbar .ft-search{width:100%;min-width:0;padding-left:34px;min-height:36px}",
+    ".ft-toolbar .ft-select{margin-inline-start:auto;min-height:36px}",
+    ".ft-filter{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:6px 10px;border-radius:10px;border:1px solid var(--ft-border);background:var(--ft-btn-hover);color:var(--ft-muted);font-family:inherit;font-size:13px;font-weight:600;cursor:pointer;transition:background-color .15s,color .15s,border-color .15s}",
+    ".ft-filter[aria-pressed=true]{color:var(--ft-link);background:var(--ft-active-bg);border-color:var(--ft-chip-active-bg)}",
+    ".ft-filter svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}",
+    ".ft-filter.only{background:var(--ft-chip-active-bg);border-color:var(--ft-active-border)}",
+    ".ft-filter:hover{border-color:currentColor}",
+    ".ft-filter:focus-visible{outline:2px solid var(--ft-active-border);outline-offset:2px}",
+    ".ft-filter .ft-badge-num{font-size:11px;padding:2px 6px;border-radius:999px;background:var(--ft-badge-bg);font-variant-numeric:tabular-nums}",
+    ".ft-filter[aria-pressed=true] .ft-badge-num{background:var(--ft-chip-active-bg)}",
+    ".ft-sr{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}",
+    ".ft-shown{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;font-size:13px;color:var(--ft-muted)}",
     ".ft-chips{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:14px}",
-    ".ft-chip-sep{width:1px;height:20px;background:var(--ft-border);margin:0 4px}",
-    ".ft-chip{appearance:none;border:1px solid var(--ft-chip-border);background:var(--ft-chip-bg);color:var(--ft-subtext);border-radius:999px;padding:5px 11px;font:600 12px/1.2 inherit;cursor:pointer;display:inline-flex;align-items:center;gap:5px}",
+    ".ft-chip{appearance:none;border:1px solid var(--ft-chip-border);background:var(--ft-chip-bg);color:var(--ft-subtext);border-radius:999px;padding:5px 11px;font-family:inherit;font-size:12px;font-weight:600;line-height:1.2;cursor:pointer;display:inline-flex;align-items:center;gap:5px}",
     ".ft-chip:hover{background:var(--ft-chip-hover);color:var(--ft-strong)}",
     ".ft-chip.active{border-color:var(--ft-active-border);background:var(--ft-chip-active-bg);color:var(--ft-strong)}",
     ".ft-chip.critical{border-color:var(--ft-crit-border);color:var(--ft-crit-text)}",
@@ -7155,19 +8812,18 @@
     ".ft-chip.warn.active{background:var(--ft-warn-bg);color:var(--ft-strong)}",
     ".ft-chip.good{border-color:var(--ft-good-border);color:var(--ft-good-text)}",
     ".ft-chip.good.active{background:var(--ft-good-bg);color:var(--ft-strong)}",
-    ".ft-chip.hide-toggle.active{border-color:var(--ft-warn-border);background:var(--ft-warn-bg);color:var(--ft-warn-text)}",
     ".ft-group-title{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--ft-muted);margin:18px 0 8px;display:flex;align-items:center;gap:8px}",
-    ".ft-list{display:flex;flex-direction:column;gap:6px}",
-    ".ft-row{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:11px;background:var(--ft-surface);border:1px solid var(--ft-border-soft);transition:background .12s,border-color .12s}",
-    ".ft-row:hover{background:var(--ft-surface-hover);border-color:var(--ft-border-strong)}",
+    ".ft-list{background:var(--ft-surface);border:1px solid var(--ft-border);border-radius:12px}",
+    ".ft-row{display:flex;align-items:center;gap:12px;padding:9px 14px;transition:background .12s;scroll-margin-top:130px}",
+    ".ft-row:hover,.ft-row:focus-within{background:var(--ft-surface-hover)}",
     ".ft-avatar{width:40px;height:40px;border-radius:50%;flex:none;display:grid;place-items:center;font-weight:700;font-size:14px;color:#fff;overflow:hidden;position:relative;user-select:none}",
     ".ft-avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}",
     ".ft-user-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}",
-    ".ft-user-top{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}",
-    ".ft-uname{font-weight:700;color:var(--ft-strong);font-size:14px}",
+    ".ft-user-top{display:grid;align-items:center;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr);gap:10px;min-width:0}",
+    ".ft-uname{font-weight:600;color:var(--ft-strong);font-size:14px}",
     ".ft-fname{color:var(--ft-muted);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:280px}",
     ".ft-user-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px;color:var(--ft-muted)}",
-    ".ft-tag{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:600;white-space:nowrap}",
+    ".ft-tag{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;max-width:100%;white-space:normal}",
     ".ft-tag.critical{background:var(--ft-crit-bg);color:var(--ft-crit-text)}",
     ".ft-tag.danger{background:var(--ft-dang-bg);color:var(--ft-dang-text)}",
     ".ft-tag.warn{background:var(--ft-warn-bg);color:var(--ft-warn-text)}",
@@ -7182,8 +8838,8 @@
     ".ft-more{margin:16px auto 0;display:block}",
     ".ft-empty{padding:44px 18px;text-align:center;color:var(--ft-muted);background:var(--ft-surface);border:1px dashed var(--ft-border);border-radius:14px}",
     ".ft-empty h3{margin:0 0 8px;color:var(--ft-strong);font-size:17px}",
-    ".ft-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px}",
-    ".ft-card{background:var(--ft-surface);border:1px solid var(--ft-border);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:12px}",
+    ".ft-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));gap:14px}",
+    ".ft-card{background:var(--ft-surface);border:1px solid var(--ft-border);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:12px}",
     ".ft-card-head{display:flex;align-items:center;gap:12px}",
     ".ft-card-name{font-weight:700;font-size:15px;color:var(--ft-strong);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
     ".ft-card-meta{font-size:12px;color:var(--ft-muted);margin-top:2px}",
@@ -7193,7 +8849,7 @@
     ".ft-stat-mini .v{font-size:15px;font-weight:700;color:var(--ft-strong);margin-top:2px}",
     ".ft-table-wrap{overflow-x:auto;border:1px solid var(--ft-border);border-radius:12px;background:var(--ft-surface)}",
     "table.ft-table{width:100%;border-collapse:collapse;font-size:13px}",
-    ".ft-table th,.ft-table td{padding:10px 12px;border-bottom:1px solid var(--ft-border-soft);text-align:left;vertical-align:middle}",
+    ".ft-table th,.ft-table td{padding:10px 9px;border-bottom:1px solid var(--ft-border-soft);text-align:left;vertical-align:middle}",
     ".ft-table th{color:var(--ft-muted);font-size:12px;font-weight:600;background:var(--ft-surface-head);white-space:nowrap}",
     ".ft-table tr:last-child td{border-bottom:none}",
     ".ft-table tr.selected{background:var(--ft-selected-row)}",
@@ -7207,10 +8863,85 @@
     ".ft-tl-date{font-size:12px;color:var(--ft-muted);white-space:nowrap;min-width:128px}",
     ".ft-tl-body{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}",
     ".ft-tl-desc{font-size:12.5px;color:var(--ft-subtext)}",
-    ".ft-toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:var(--ft-toast-bg);color:var(--ft-toast-text);border:1px solid var(--ft-toast-border);padding:10px 16px;border-radius:999px;font-size:13px;z-index:10000;box-shadow:0 10px 30px rgba(0,0,0,.35)}",
+    ".ft-tl-body .ft-tag{align-self:flex-start;white-space:normal}",
+    ".ft-table-actions{display:flex;gap:6px;white-space:nowrap}",
+    "button:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid var(--ft-active-border);outline-offset:2px}",
+    ".ft-menu{position:relative}",
+    ".ft-menu summary{list-style:none}",
+    ".ft-menu summary::-webkit-details-marker{display:none}",
+    ".ft-menu-list{position:absolute;max-height:min(420px,75vh);overflow:auto;max-width:calc(100vw - 16px);right:0;top:calc(100% + 6px);z-index:20;min-width:210px;display:flex;flex-direction:column;padding:6px;background:var(--ft-surface);border:1px solid var(--ft-border-strong);border-radius:12px;box-shadow:0 12px 34px rgba(0,0,0,.22)}",
+    ".ft-menu-list .ft-btn{border-color:transparent;background:transparent;padding:10px}",
+    "[hidden]{display:none!important}",
+    ".ft-actions form,.ft-input,.ft-select,.ft-btn,.ft-banner-body,.ft-table-actions{min-width:0;max-width:100%}",
+    ".ft-actions form .ft-input{flex:1}.ft-actions form button{flex:none}",
+    ".ft-btn,.ft-input,.ft-select{font-size:14px}.ft-btn.sm,.ft-chips summary,.ft-list-heading summary{font-size:13px}",
+    ".ft-input:focus-visible,.ft-select:focus-visible{outline:2px solid var(--ft-link);outline-offset:2px}",
+    ".ft-card-target{all:unset;cursor:pointer;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;display:block;max-width:100%}",
+    ".ft-card-target:hover{color:var(--ft-link)}.ft-card-target:focus-visible{outline-offset:-2px}",
+    ".ft-actions>.ft-menu:last-child{margin-left:auto}.ft-menu-list .danger{border-top:1px solid var(--ft-border)}",
+    ".ft-range-toggle{display:none}.ft-empty .ft-btn{margin:8px auto;display:flex}",
+    ".ft-profile{color:var(--ft-strong);min-width:0;line-height:1.2}.ft-profile svg{color:var(--ft-link);margin-left:6px}",
+    ".ft-list-heading .ft-chips{margin:0 0 0 8px;background:var(--ft-surface-alt);border-radius:10px;padding:2px;gap:2px}",
+    ".ft-list-heading .ft-chip{background:transparent;color:var(--ft-muted);border-color:transparent;border-radius:8px}",
+    ".ft-list-heading .ft-chip.active,.ft-list-heading .ft-chip:hover{background:var(--ft-surface);border-color:var(--ft-border);color:var(--ft-strong);box-shadow:none}",
+    ".ft-list-heading .ft-chip.active{color:var(--ft-link)}",
+    ".ft-range>label{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 8px;align-items:center}",
+    ".ft-range .ft-card-meta{grid-column:2}.ft-range select{width:100%;max-width:260px;padding:6px 8px}",
+    ".ft-crumb svg,.ft-profile svg,.ft-range>svg,.ft-kpi svg,.ft-search-field svg,.ft-avatar svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}",
+    ".ft-kpi svg{position:absolute;top:14px;right:10px;color:var(--ft-muted);opacity:.55;transition:opacity .15s}",
+    ".ft-kpi:hover,.ft-kpi:focus-visible{border-color:var(--ft-active-border)}.ft-kpi:hover svg,.ft-kpi.active svg{color:var(--ft-link);opacity:1}",
+    ".ft-chips{margin-bottom:4px}.ft-chips .ft-btn{padding:6px 10px}.ft-chips .ft-menu-list{width:260px}",
+    ".ft-chips .ft-menu-list button{border-radius:8px;min-height:34px}.ft-chip.active{box-shadow:inset 0 0 0 1px currentColor}",
+    ".ft-tools{position:sticky;top:0;z-index:5;background:var(--ft-bg);padding:8px 0 10px}",
+    ".ft-list-heading{margin-bottom:8px}.ft-list-heading h2{font-size:18px;margin:0}.ft-list-heading .ft-menu{margin-left:auto}",
+    ".ft-list-heading summary{padding:5px 8px;background:transparent;border-color:transparent;color:var(--ft-muted)}",
+    ".ft-search-field{position:relative;flex:1 1 270px;max-width:480px}.ft-search-field svg{position:absolute;left:11px;top:50%;transform:translateY(-50%);color:var(--ft-muted)}",
+    ".ft-help summary{width:32px;height:32px;padding:0;justify-content:center;border-radius:50%;color:var(--ft-muted)}.ft-help summary svg{display:none}",
+    ".ft-help .ft-menu-list{width:290px}.ft-hint{padding:8px;font-size:13px;color:var(--ft-subtext)}",
+    ".ft-filter[aria-pressed=false] svg{background:linear-gradient(45deg,transparent 44%,currentColor 45% 54%,transparent 55%)}",
+    ".ft-row+.ft-row{border-top:1px solid var(--ft-border-soft)}.ft-row:first-child{border-radius:12px 12px 0 0}.ft-row:last-child{border-radius:0 0 12px 12px}",
+    ".ft-list>.ft-group-title{margin:0;padding:10px 14px;background:var(--ft-surface-head)}.ft-list>.ft-group-title:first-child{border-radius:12px 12px 0 0}",
+    ".ft-row .ft-avatar{width:36px;height:36px;font-size:13px}.ft-tags{gap:4px}.ft-tags:nth-last-child(2){grid-column:3}",
+    ".ft-row .ft-history{color:var(--ft-muted);background:transparent;border-color:transparent}.ft-history:hover{color:var(--ft-link)}",
+    ".ft-compact .ft-row{padding-block:6px}.ft-compact .ft-row .ft-avatar{width:32px;height:32px;font-size:12px}",
+    ".ft-table:not(.ft-expanded) :is(td,th):is(:nth-child(6),:nth-child(7),:nth-child(8)){display:none}",
+    ".ft-table-wrap{max-height:70vh}.ft-table th{position:sticky;top:0;z-index:2}.ft-table td{overflow-wrap:anywhere}",
+    ".ft-table :is(td,th):nth-child(n+3):nth-child(-n+8){text-align:right}.ft-table td:nth-child(10){max-width:180px}",
+    ".ft-table td:nth-child(10) button{white-space:normal;overflow-wrap:anywhere}.ft-table td:nth-child(2){position:sticky;left:0;background:var(--ft-surface)}",
+    ".ft-table tr.selected td{background:var(--ft-active-bg)}.ft-table-actions{align-items:center;flex-wrap:wrap}",
+    ".ft-table .ft-menu[open]{z-index:3}.ft-table .ft-menu-list{position:static;min-width:0;transform:none!important}",
+    ".ft-card,.ft-menu,.ft-menu-list .ft-btn,.ft-card-stats>*{min-width:0}.ft-menu-list .ft-btn{flex-shrink:0;white-space:normal}.ft-menu-list .ft-chip{flex-shrink:0;text-align:left}",
+    ".ft-modal-bg{animation:ft-enter .14s ease-out}@keyframes ft-enter{from{opacity:0}to{opacity:1}}",
+    ".ft-notices{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);z-index:10000;display:grid;gap:8px;max-height:45vh;overflow:auto;width:max-content;max-width:94vw}",
+    ".ft-toast .ft-btn{margin-left:12px}",
+    "@media(max-width:1023px){.ft-kpis{grid-template-columns:repeat(6,minmax(0,1fr))}.ft-kpi{grid-column:span 2}.ft-kpi:nth-child(n+4){grid-column:span 3}",
+    ".ft-user-top{display:flex;flex-wrap:wrap;gap:4px 8px}.ft-tags:empty{display:none}.ft-fname{max-width:100%}.ft-toolbar .ft-select{margin-left:0}",
+    ".ft-search-field{max-width:none}.ft-compare select{max-width:100%}.ft-table-wrap{max-height:none;overflow:visible;background:none;border:0}",
+    "table.ft-table,.ft-table tbody,.ft-table thead,.ft-table tr{display:block}.ft-table thead th:not(:first-child){display:none}",
+    ".ft-table thead th:first-child:after{content:'Tüm eski kayıtları seç'}.ft-table tr{background:var(--ft-surface);border:1px solid var(--ft-border);border-radius:12px;padding:8px;margin-bottom:10px}",
+    ".ft-table tr.selected{border-color:var(--ft-active-border)}.ft-table td,.ft-table td:nth-child(2){display:flex;position:static;align-items:center;justify-content:space-between;gap:8px;padding:6px;max-width:none;text-align:right}",
+    ".ft-table td:nth-child(10){max-width:none}.ft-table td[data-label]:not(:last-child):before{content:attr(data-label);color:var(--ft-muted);text-align:left}.ft-table td:nth-child(2){flex-wrap:wrap}.ft-table-actions{white-space:normal}}",
+    "@media(max-width:767px){main{padding:14px 12px 60px}.ft-top{gap:10px}.ft-actions{width:100%}.ft-kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}",
+    ".ft-kpi,.ft-kpi:nth-child(n+4){grid-column:span 1;padding:10px}.ft-kpi:last-child{grid-column:1/-1;flex-direction:row;align-items:center;gap:6px;padding-right:30px}.ft-kpi:last-child .ft-kpi-label{margin:0}.ft-kpi:last-child .ft-kpi-sub{max-width:38%}.ft-kpi-val{font-size:22px}.ft-kpi-sub{font-size:12px}",
+    ".ft-tl-item{flex-direction:column;gap:4px}.ft-range>svg{display:none}.ft-range>label{width:100%;grid-template-columns:65px minmax(0,1fr)}",
+    ".ft-range-toggle{display:flex;justify-content:space-between;width:100%;margin-bottom:8px}.ft-range-toggle[aria-expanded=false]+.ft-range{display:none}",
+    ".ft-toolbar .ft-search-field{flex-basis:100%}.ft-traits{gap:5px}.ft-filter{padding:6px;gap:4px}.ft-tools{position:static}.ft-list-heading .ft-chips{order:3;width:100%;margin:0}.ft-list-heading .ft-chip{flex:auto;justify-content:center}.ft-range{gap:5px;padding:8px}.ft-kpi{padding-block:7px}",
+    ".ft-row{gap:8px;padding:9px;flex-wrap:wrap}.ft-row-actions{max-width:100%}.ft-row .ft-history span{display:none}.ft-row .ft-history{padding:8px}",
+    ".ft-tab{padding:8px 6px;font-size:13px;gap:3px}.ft-tabs{gap:3px}.ft-list-heading h2{font-size:16px}.ft-user-main{flex-basis:50%}}",
+    "@media(max-width:479px){h1{font-size:20px}.ft-tab{font-size:12px;padding-inline:4px}.ft-tab .ft-badge-num{padding-inline:4px}",
+    ".ft-filter{font-size:12px}.ft-filter svg{width:14px}.ft-filter .ft-badge-num{padding-inline:4px}.ft-card-stats{grid-template-columns:1fr 1fr}}",
+    "@media(pointer:coarse){.ft-btn,.ft-filter,.ft-tab,.ft-chip,.ft-select,.ft-crumb{min-height:42px}.ft-help summary,.ft-history{min-width:42px}.ft-input,.ft-select{font-size:16px}}",
+    "@media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}",
+    ".ft-toast{display:flex;align-items:center;justify-content:space-between;overflow-wrap:anywhere;background:var(--ft-toast-bg);color:var(--ft-toast-text);border:1px solid var(--ft-toast-border);padding:10px 16px;border-radius:12px;font-size:13px;box-shadow:0 10px 30px rgba(0,0,0,.35)}",
   ].join("");
 
   const FT_PAGE_LIMIT = 150;
+
+  /* Text as compared in searches: without case, accents or decorative letters, so that "irem"
+     finds "\u0130rem" and "cagri" finds "\u00c7a\u011fr\u0131". */
+  function ftFoldText(text) {
+    return String(text || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\u0131/g, "i");
+  }
 
   function ftFormatDateTime(ts) {
     if (!ts) return "-";
@@ -7234,23 +8965,28 @@
 
   function ftFormatDelta(n) {
     if (n === null || n === undefined) return "";
-    return n > 0 ? "+" + n : String(n);
+    return (n > 0 ? "+" : "") + n.toLocaleString("tr-TR");
   }
 
   function ftAvatarHue(seed) {
     let hash = 0;
     const text = String(seed || "u");
     for (let i = 0; i < text.length; i++) hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
-    return Math.abs(hash) % 360;
+    return [210, 265, 168, 193, 28, 284, 220, 150, 325, 249][Math.abs(hash) % 10];
   }
 
-  function ftMakeAvatar(doc, id, username, sessionPic) {
+  function ftMakeAvatar(doc, id, username, sessionPic, name = "") {
     const box = doc.createElement("div");
     box.className = "ft-avatar";
     const hue = ftAvatarHue(id || username);
-    box.style.background = "hsl(" + hue + ",48%,36%)";
-    const initial = (username || id || "?").replace(/^@/, "").slice(0, 2).toUpperCase();
-    box.textContent = initial;
+    box.style.background = "hsl(" + hue + ",55%,91%)";
+    box.style.color = "hsl(" + hue + ",50%,28%)";
+    box.setAttribute("aria-hidden", "true");
+    const words = String(name || "").match(/[\p{L}\p{N}]+/gu) || [];
+    const letters = words.length > 1 ? words[0][0] + words[words.length - 1][0]
+      : (words[0] || username || "").replace(/[^\p{L}\p{N}]/gu, "").slice(0, 2);
+    if (letters) box.textContent = letters.toLocaleUpperCase("tr-TR");
+    else box.append(icon(doc, "follows"));
     if (sessionPic) {
       const img = doc.createElement("img");
       img.loading = "lazy";
@@ -7263,19 +8999,274 @@
     return box;
   }
 
-  function ftShowToast(doc, message) {
-    const old = doc.querySelector(".ft-toast");
-    if (old) old.remove();
-    const note = doc.createElement("div");
-    note.className = "ft-toast";
-    note.textContent = message;
-    doc.body.append(note);
-    setTimeout(() => note.remove(), 3200);
+  function ftElement(doc, tag, className, text = "") {
+    const el = doc.createElement(tag);
+    el.className = className;
+    el.textContent = text;
+    return el;
+  }
+
+  function ftButton(doc, label, action, classes = "ft-btn sm") {
+    const button = ftElement(doc, "button", classes, label);
+    button.type = "button";
+    button.addEventListener("click", action);
+    return button;
+  }
+
+  function ftShowToast(doc, message, persistent = false) {
+    let region = doc.querySelector(".ft-notices");
+    if (!region) {
+      region = ftElement(doc, "div", "ft-notices");
+      region.setAttribute("aria-live", "polite");
+      doc.body.append(region);
+    }
+    const note = ftElement(doc, "div", "ft-toast", message);
+    note.setAttribute("role", persistent ? "alert" : "status");
+    if (persistent) note.append(ftButton(doc, "Kapat", () => note.remove()));
+    region.append(note);
+    if (!persistent) setTimeout(() => note.remove(), 4000);
   }
 
   function ftDownloadText(tab, content, filename, mime) {
     const blob = new Blob([content], { type: mime });
     saveBlob(tab, blob, filename);
+  }
+
+  /* How long ago, in words; the full date for anything older than a month. */
+  function ftFormatAgo(ts, now = Date.now()) {
+    const minutes = Math.floor((now - ts) / 60000);
+    if (minutes < 1) return "az önce";
+    if (minutes < 60) return minutes + " dakika önce";
+    if (minutes < 24 * 60) return Math.floor(minutes / 60) + " saat önce";
+    const days = Math.floor(minutes / (24 * 60));
+    return days <= 30 ? days + " gün önce" : ftFormatShortDate(ts);
+  }
+
+  /* The hide filters and the order are kept for the next visit, for every profile. */
+  const FT_FILTERS_KEY = "instagramDownloader.ftFilters";
+  function ftLoadFilters() {
+    let saved = null;
+    try {
+      saved = JSON.parse(localStorage.getItem(FT_FILTERS_KEY) || "null");
+    } catch (ignored) {}
+    /* An older version stored only whether to hide them. */
+    const mode = (key, hidden) => ["hide", "only"].includes(saved?.filters?.[key]) ? saved.filters[key]
+      : !saved?.filters && saved?.[hidden] === true ? "hide" : "show";
+    return {
+      filters: { verified: mode("verified", "hideVerified"), private: mode("private", "hidePrivate"), large: mode("large", "hideLarge") },
+      compact: saved?.compact === true,
+      sortBy: ["newFirst", "longest", "newest", "alpha", "reverse", "count"].includes(saved?.sortBy) ? saved.sortBy : "newFirst",
+    };
+  }
+  function ftSaveFilters({ filters, sortBy, compact }) {
+    try {
+      localStorage.setItem(FT_FILTERS_KEY, JSON.stringify({ filters, sortBy, compact }));
+    } catch (ignored) {}
+  }
+
+  /* A button that opens a list of less used buttons. Choosing one closes it, except the theme
+     button, which is clicked through its choices. */
+  function ftMakeMenu(doc, items, label = "Diğer") {
+    const menu = doc.createElement("details");
+    menu.className = "ft-menu";
+    const summary = doc.createElement("summary");
+    summary.className = "ft-btn";
+    summary.textContent = label;
+    summary.append(icon(doc, "chevron"));
+    const list = doc.createElement("div");
+    list.className = "ft-menu-list";
+    for (const item of items) {
+      if (item.tagName === "BUTTON" && !item.dataset.ftThemeBtn) item.addEventListener("click", () => {
+        if (list.contains(doc.activeElement)) summary.focus();
+        menu.open = false;
+      });
+      list.append(item);
+    }
+    menu.addEventListener("toggle", () => {
+      if (!menu.open || !menu.isConnected) return;
+      list.style.transform = "";
+      const rect = list.getBoundingClientRect();
+      const width = doc.documentElement.clientWidth;
+      const dx = Math.max(8 - rect.left, Math.min(0, width - rect.right - 8));
+      const viewportHeight = doc.defaultView.innerHeight;
+      const above = summary.getBoundingClientRect().top - 6 - rect.height;
+      const dy = rect.bottom > viewportHeight - 8 && above > 8 ? above - rect.top
+        : Math.max(8 - rect.top, Math.min(0, viewportHeight - rect.bottom - 8));
+      list.style.transform = "translate(" + dx + "px," + dy + "px)";
+    });
+    menu.append(summary, list);
+    return menu;
+  }
+
+  /* Closes an open menu on a click elsewhere or Escape. Returns what ends that. */
+  function ftBindMenuClosing(doc) {
+    const onClick = event => {
+      for (const menu of doc.querySelectorAll(".ft-menu")) {
+        if (menu.open && !menu.contains(event.target)) menu.open = false;
+      }
+    };
+    const onKey = event => {
+      if (event.key !== "Escape") return;
+      for (const menu of doc.querySelectorAll(".ft-menu")) {
+        if (!menu.open) continue;
+        menu.open = false;
+        menu.querySelector("summary").focus();
+      }
+    };
+    doc.addEventListener("click", onClick);
+    doc.addEventListener("keydown", onKey);
+    return () => {
+      doc.removeEventListener("click", onClick);
+      doc.removeEventListener("keydown", onKey);
+    };
+  }
+
+  /* Shows a window over the page: the keyboard stays inside it, Escape or a click beside it closes
+     it, and the focus then returns to where it was. Returns what closes it. */
+  function ftShowModal(doc, modal, label, onClose = null) {
+    const before = doc.activeElement?.closest?.(".ft-menu")?.querySelector("summary") || doc.activeElement;
+    const bg = doc.createElement("div");
+    bg.className = "ft-modal-bg";
+    modal.className = "ft-modal";
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    modal.setAttribute("aria-label", label);
+    modal.tabIndex = -1;
+    const close = () => {
+      if (!bg.parentElement) return;
+      bg.remove();
+      doc.removeEventListener("keydown", onKey, true);
+      if (before?.isConnected) before.focus();
+      onClose?.();
+    };
+    const onKey = event => {
+      if (!bg.isConnected) {
+        doc.removeEventListener("keydown", onKey, true);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      } else if (event.key === "Tab") {
+        const stops = [...modal.querySelectorAll("button, a, input, select, textarea")].filter(el => !el.disabled);
+        const edge = event.shiftKey ? stops[0] : stops[stops.length - 1];
+        if (!stops.length || doc.activeElement === edge || !modal.contains(doc.activeElement) || (event.shiftKey && doc.activeElement === modal)) {
+          event.preventDefault();
+          (event.shiftKey ? stops[stops.length - 1] : stops[0])?.focus();
+        }
+      }
+    };
+    bg.addEventListener("click", event => {
+      if (event.target === bg) close();
+    });
+    doc.addEventListener("keydown", onKey, true);
+    bg.append(modal);
+    doc.body.append(bg);
+    modal.focus();
+    return close;
+  }
+
+  async function ftDownloadBackup(tab, profileId = null, username = "") {
+    const backup = await ftStore.exportBackup(profileId);
+    ftDownloadText(tab, JSON.stringify(backup, null, 2), (username ? username + "-takip-yedek-" : "instagram-takip-yedek-") + fileStamp() + ".json", "application/json");
+  }
+
+  /* Asks before records are deleted, offering a backup first. Resolves to whether to delete. The
+     backup button leaves the question open: whether the file was really saved can't be known. */
+  function ftConfirmDelete(doc, question, downloadBackup) {
+    return new Promise(resolve => {
+      let answer = false;
+      const modal = doc.createElement("div");
+      const body = doc.createElement("div");
+      body.className = "ft-modal-body";
+      const title = doc.createElement("div");
+      title.className = "ft-modal-title";
+      title.textContent = question;
+      const note = doc.createElement("div");
+      note.className = "ft-modal-sub";
+      note.textContent = "Bu işlem geri alınamaz. İstersen önce yedek indir; yedeği sonra \"Yedek Yükle\" ile geri getirebilirsin.";
+      const buttons = doc.createElement("div");
+      buttons.className = "ft-actions";
+      const add = (label, className, action) => {
+        const button = doc.createElement("button");
+        button.type = "button";
+        button.className = "ft-btn" + className;
+        button.textContent = label;
+        button.addEventListener("click", action);
+        buttons.append(button);
+        return button;
+      };
+      const cancel = add("Vazgeç", "", () => close());
+      const backup = add("Önce Yedek İndir", "", async () => {
+        backup.disabled = true;
+        try {
+          await downloadBackup();
+          note.textContent = "Yedek indiriliyor. Dosyanın indiğini gördükten sonra silebilirsin.";
+        } catch (error) {
+          backup.disabled = false;
+          note.textContent = "Yedek alınamadı (" + error.message + "). Silersen kayıtlar geri getirilemez.";
+        }
+      });
+      add("Kalıcı Olarak Sil", " danger", () => {
+        answer = true;
+        close();
+      });
+      body.append(title, note, buttons);
+      modal.append(body);
+      const close = ftShowModal(doc, modal, question, () => resolve(answer));
+      cancel.focus();
+    });
+  }
+
+  function ftAsk(doc, title, description, submit, value = null) {
+    return new Promise(resolve => {
+      let answer = null;
+      const modal = doc.createElement("div");
+      const body = ftElement(doc, "div", "ft-modal-body");
+      body.append(ftElement(doc, "div", "ft-modal-title", title), ftElement(doc, "div", "ft-modal-sub", description));
+      const edit = ftElement(doc, "textarea", "ft-input");
+      if (value !== null) {
+        edit.setAttribute("aria-label", title);
+        edit.value = value;
+        edit.rows = 4;
+        body.append(edit);
+      }
+      const actions = ftElement(doc, "div", "ft-actions");
+      const cancel = ftButton(doc, "Vazgeç", () => close(), "ft-btn");
+      actions.append(cancel, ftButton(doc, submit, () => {
+        answer = value === null ? true : edit.value;
+        close();
+      }, "ft-btn primary"));
+      body.append(actions);
+      modal.append(body);
+      const close = ftShowModal(doc, modal, title, () => resolve(answer));
+      (value === null ? cancel : edit).focus();
+    });
+  }
+
+  async function ftBackupPreview(payload) {
+    if (payload?.format !== "instagram-follow-tracker" || payload.version !== 1 || !Array.isArray(payload.profiles)) {
+      throw new Error("Geçersiz yedek dosyası biçimi.");
+    }
+    const profiles = await ftStore.getProfiles();
+    let added = 0;
+    let skipped = 0;
+    const seen = new Set();
+    for (const profile of payload.profiles) {
+      const id = String(profile?.id || "").trim();
+      const snapshots = payload.data?.[id]?.snapshots;
+      if (!id || seen.has(id) || !Array.isArray(snapshots)) throw new Error("Yedekte eksik veya yinelenen profil var.");
+      seen.add(id);
+      const ids = new Set(profiles[id]?.snapshotIds || []);
+      for (const snap of snapshots) {
+        if (!snap?.id || !Array.isArray(snap.followers) || !Array.isArray(snap.following)) throw new Error("Geçersiz kayıt.");
+        if (ids.has(snap.id)) skipped++;
+        else added++;
+        ids.add(snap.id);
+      }
+    }
+    return seen.size + " profil · " + (added + skipped) + " kayıt · " + added + " yeni · " + skipped + " mevcut. Hesap bilgileri birleştirilecek.";
   }
 
   function ftOpenBackupImport(doc, onDone) {
@@ -7290,16 +9281,27 @@
       try {
         const text = await file.text();
         const parsed = JSON.parse(text);
+        if (!await ftAsk(doc, "Yedek içeriği", await ftBackupPreview(parsed), "İçe aktar")) return;
         const result = await ftStore.importBackup(parsed);
+        await onDone?.();
         ftShowToast(doc, "Yedek y\u00fcklendi: " + result.snapshotsAdded + " yeni kay\u0131t eklendi" +
-          (result.snapshotsSkipped ? " (" + result.snapshotsSkipped + " mevcut kay\u0131t atland\u0131)" : "") + ".");
-        onDone?.();
+          (result.snapshotsSkipped ? " (" + result.snapshotsSkipped + " mevcut kay\u0131t atland\u0131)" : "") + ".", true);
       } catch (error) {
-        ftShowToast(doc, error.message || "Yedek dosyas\u0131 okunamad\u0131.");
+        ftShowToast(doc, error.message || "Yedek dosyas\u0131 okunamad\u0131.", true);
       }
     });
     doc.body.append(input);
     input.click();
+  }
+
+  function ftPrepareViewport(doc) {
+    doc.documentElement.lang = "tr";
+    if (!doc.head.querySelector("meta[name=viewport]")) {
+      const viewport = doc.createElement("meta");
+      viewport.name = "viewport";
+      viewport.content = "width=device-width,initial-scale=1";
+      doc.head.append(viewport);
+    }
   }
 
   function ftPrepareDocument(tab, title) {
@@ -7316,9 +9318,14 @@
       style.textContent = FT_CSS;
       doc.head.append(style);
     }
+    /* Instagram's empty page says neither its language, which capital letters need, nor that it
+       fits small screens. */
+    ftPrepareViewport(doc);
     ftApplyTheme(doc);
     const main = doc.createElement("main");
-    doc.body.append(main);
+    const notices = ftElement(doc, "div", "ft-notices");
+    notices.setAttribute("aria-live", "polite");
+    doc.body.append(main, notices);
     return { doc, main };
   }
 
@@ -7326,7 +9333,7 @@
     const sync = () => {
       const { mode, effective } = ftApplyTheme(tab.document);
       const btn = tab.document.querySelector("[data-ft-theme-btn]");
-      if (btn) btn.textContent = ftThemeButtonLabel(mode, effective);
+      if (btn) ftShowThemeMode(tab.document, btn, mode, effective);
     };
     const onStorage = event => {
       if (event.key === FT_IG_THEME_KEY || event.key === FT_THEME_MODE_KEY) sync();
@@ -7355,18 +9362,13 @@
     const uname = user?.u || String(userId);
     const fname = user?.n || "";
 
-    const bg = doc.createElement("div");
-    bg.className = "ft-modal-bg";
     const modal = doc.createElement("div");
-    modal.className = "ft-modal";
-    modal.setAttribute("role", "dialog");
-    modal.setAttribute("aria-label", "@" + uname + " tarih\u00e7esi");
 
     const head = doc.createElement("div");
     head.className = "ft-modal-head";
     const titleWrap = doc.createElement("div");
     titleWrap.style.cssText = "display:flex;align-items:center;gap:12px;min-width:0";
-    titleWrap.append(ftMakeAvatar(doc, userId, uname, sessionPic));
+    titleWrap.append(ftMakeAvatar(doc, userId, uname, sessionPic, user?.n));
     const nameBox = doc.createElement("div");
     nameBox.style.cssText = "min-width:0";
     const titleLine = doc.createElement("div");
@@ -7476,24 +9478,9 @@
     }
 
     modal.append(head, body);
-    bg.append(modal);
-
-    const close = () => {
-      bg.remove();
-      doc.removeEventListener("keydown", onEsc, true);
-    };
-    const onEsc = event => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        close();
-      }
-    };
-    closeBtn.addEventListener("click", close);
-    bg.addEventListener("click", event => {
-      if (event.target === bg) close();
-    });
-    doc.addEventListener("keydown", onEsc, true);
-    doc.body.append(bg);
+    const close = ftShowModal(doc, modal, "@" + uname + " tarihçesi");
+    closeBtn.addEventListener("click", () => close());
+    closeBtn.focus();
   }
 
   /* Navigates inside the same Follow Tracker tab (updating hash in userscript mode so browser
@@ -7501,17 +9488,22 @@
   function ftNavigateInTab(tab, ref) {
     if (AUTO_START && tab === window && onGalleryPath()) {
       const targetHash = "#instagram-downloader/follows" + (ref ? "/" + ref : "");
-      if (location.hash !== targetHash) location.hash = targetHash;
-      else showFollowTracker(tab, ref);
+      if (tab.__ftMayLeave && !tab.__ftMayLeave()) return;
+      if (location.hash !== targetHash) {
+        tab.__ftCleanup?.();
+        tab.__ftCleanup = null;
+        location.hash = targetHash;
+      } else showFollowTracker(tab, ref);
       return;
     }
-    showFollowTracker(tab, ref);
+    if (!tab.__ftMayLeave || tab.__ftMayLeave()) showFollowTracker(tab, ref);
   }
 
   async function ftRenderDashboard(tab) {
-    const { doc, main } = ftPrepareDocument(tab, "Takip ve Takip\u00e7i Takibi");
+    const { doc, main } = ftPrepareDocument(tab, "Takip ve Takipçi Takibi");
     let disposed = false;
     const stopTheme = ftBindThemeLiveSync(tab);
+    const stopMenu = ftBindMenuClosing(doc);
     const onDashMsg = ({ data }) => {
       if (data?.type === "theme" || data?.type === "themeMode") return;
       if (!disposed) showFollowTracker(tab, null);
@@ -7519,12 +9511,21 @@
     const dispose = () => {
       disposed = true;
       stopTheme();
+      stopMenu();
       ftChannel?.removeEventListener("message", onDashMsg);
       tab.removeEventListener("beforeunload", dispose);
     };
     tab.__ftCleanup = dispose;
     ftChannel?.addEventListener("message", onDashMsg);
     tab.addEventListener("beforeunload", dispose);
+    /* Drawn again through showFollowTracker, which ends this one's listeners; the note comes after,
+       as drawing empties the page. */
+    const redraw = async note => {
+      await showFollowTracker(tab, null);
+      if (note) ftShowToast(doc, note);
+    };
+
+    const confirmDelete = (question, profile = null) => ftConfirmDelete(doc, question, () => ftDownloadBackup(tab, profile?.id, profile?.username));
 
     const profilesObj = await ftStore.getProfiles();
     if (disposed) return;
@@ -7535,10 +9536,10 @@
     const titleGroup = doc.createElement("div");
     titleGroup.className = "ft-title-group";
     const h1 = doc.createElement("h1");
-    h1.textContent = "Takip ve Takip\u00e7i Takibi";
+    h1.textContent = "Takip ve Takipçi Takibi";
     const sub = doc.createElement("span");
     sub.className = "ft-sub";
-    sub.textContent = profiles.length ? profiles.length + " profil izleniyor" : "Hen\u00fcz izlenen profil yok";
+    sub.textContent = profiles.length ? profiles.length + " profil izleniyor" : "Henüz izlenen profil yok";
     h1.append(sub);
     titleGroup.append(h1);
 
@@ -7549,18 +9550,19 @@
     const input = doc.createElement("input");
     input.type = "text";
     input.className = "ft-input";
-    input.placeholder = "@kullanici_adi";
-    input.setAttribute("aria-label", "Kullan\u0131c\u0131 ad\u0131");
+    input.placeholder = "Profil ara veya kullanıcı adı gir";
+    input.type = "search";
+    input.setAttribute("aria-label", input.placeholder);
     const goBtn = doc.createElement("button");
     goBtn.type = "submit";
     goBtn.className = "ft-btn primary";
-    goBtn.textContent = "Profili A\u00e7";
+    goBtn.textContent = "Profili Aç";
     form.append(input, goBtn);
     form.addEventListener("submit", event => {
       event.preventDefault();
       const uname = ftNormalizeUsernameInput(input.value);
       if (!/^[A-Za-z0-9._]+$/.test(uname)) {
-        ftShowToast(doc, "Ge\u00e7erli bir Instagram kullan\u0131c\u0131 ad\u0131 gir.");
+        ftShowToast(doc, "Geçerli bir Instagram kullanıcı adı gir.");
         return;
       }
       ftNavigateInTab(tab, uname);
@@ -7569,47 +9571,42 @@
     const exportBtn = doc.createElement("button");
     exportBtn.type = "button";
     exportBtn.className = "ft-btn";
-    exportBtn.textContent = "T\u00fcm Yedek (JSON)";
+    exportBtn.textContent = "Tüm Yedek (JSON)";
     exportBtn.disabled = !profiles.length;
-    exportBtn.addEventListener("click", async () => {
-      const backup = await ftStore.exportBackup(null);
-      ftDownloadText(tab, JSON.stringify(backup, null, 2), "instagram-takip-yedek-" + fileStamp() + ".json", "application/json");
-    });
+    exportBtn.addEventListener("click", () => ftDownloadBackup(tab));
 
     const importBtn = doc.createElement("button");
     importBtn.type = "button";
     importBtn.className = "ft-btn";
-    importBtn.textContent = "Yedek Y\u00fckle";
-    importBtn.addEventListener("click", () => ftOpenBackupImport(doc, () => ftRenderDashboard(tab)));
+    importBtn.textContent = "Yedek Yükle";
+    importBtn.addEventListener("click", () => ftOpenBackupImport(doc, () => redraw()));
 
     const totalOldCount = profiles.reduce((sum, p) => sum + Math.max(0, (p.snapshotIds?.length || 0) - 1), 0);
     const pruneAllBtn = doc.createElement("button");
     pruneAllBtn.type = "button";
     pruneAllBtn.className = "ft-btn";
-    pruneAllBtn.textContent = "Eski Kay\u0131tlar\u0131 Sil" + (totalOldCount ? " (" + totalOldCount + ")" : "");
+    pruneAllBtn.textContent = "Eski Kayıtları Sil" + (totalOldCount ? " (" + totalOldCount + ")" : "");
     pruneAllBtn.disabled = totalOldCount === 0;
-    pruneAllBtn.title = "Her profilde yaln\u0131zca en son kayd\u0131 b\u0131rak\u0131r, t\u00fcm eski kay\u0131tlar\u0131 siler";
+    pruneAllBtn.title = "Her profilde yalnızca en son kaydı bırakır, tüm eski kayıtları siler";
     pruneAllBtn.addEventListener("click", async () => {
-      if (!tab.confirm("T\u00fcm profillerdeki " + totalOldCount + " eski kay\u0131t silinsin mi? (Her profilin yalnızca en son kayd\u0131 korunur.)")) return;
+      if (!(await confirmDelete("Tüm profillerdeki " + totalOldCount + " eski kayıt silinsin mi? (Her profilin yalnızca en son kaydı korunur.)"))) return;
       const res = await ftStore.pruneAllProfiles({ keepLast: 1 });
-      ftShowToast(doc, res.deletedCount + " eski kay\u0131t silindi.");
-      ftRenderDashboard(tab);
+      await redraw(res.deletedCount + " eski kayıt silindi.");
     });
 
     const clearAllBtn = doc.createElement("button");
     clearAllBtn.type = "button";
     clearAllBtn.className = "ft-btn danger";
-    clearAllBtn.textContent = "T\u00fcm\u00fcn\u00fc Temizle";
+    clearAllBtn.textContent = "Tümünü Temizle";
     clearAllBtn.disabled = !profiles.length;
-    clearAllBtn.title = "T\u00fcm profilleri ve t\u00fcm tarama kay\u0131tlar\u0131n\u0131 kal\u0131c\u0131 olarak siler";
+    clearAllBtn.title = "Tüm profilleri ve tüm tarama kayıtlarını kalıcı olarak siler";
     clearAllBtn.addEventListener("click", async () => {
-      if (!tab.confirm("Kay\u0131tl\u0131 t\u00fcm profiller ve t\u00fcm takip ge\u00e7mi\u015fi kal\u0131c\u0131 olarak silinsin mi?")) return;
+      if (!(await confirmDelete("Kayıtlı tüm profiller ve tüm takip geçmişi kalıcı olarak silinsin mi?"))) return;
       await ftStore.clearAllData();
-      ftShowToast(doc, "T\u00fcm takip kay\u0131tlar\u0131 temizlendi.");
-      ftRenderDashboard(tab);
+      await redraw("Tüm takip kayıtları temizlendi.");
     });
 
-    actions.append(form, exportBtn, importBtn, pruneAllBtn, clearAllBtn, ftMakeThemeButton(doc));
+    actions.append(form, ftMakeMenu(doc, [exportBtn, importBtn, ftMakeThemeButton(doc), pruneAllBtn, clearAllBtn]));
     top.append(titleGroup, actions);
     main.append(top);
 
@@ -7617,9 +9614,9 @@
       const empty = doc.createElement("div");
       empty.className = "ft-empty";
       const h3 = doc.createElement("h3");
-      h3.textContent = "Takibe ba\u015flamak i\u00e7in bir profil a\u00e7";
+      h3.textContent = "Takibe başlamak için bir profil aç";
       const p = doc.createElement("p");
-      p.textContent = "Yukar\u0131ya bir kullan\u0131c\u0131 ad\u0131 yazabilir veya Instagram'da herhangi bir profildeki takip/takip\u00e7i say\u0131lar\u0131n\u0131n yan\u0131ndaki Takip Takibi butonuna t\u0131klayabilirsin.";
+      p.textContent = "Yukarıya bir kullanıcı adı yazabilir veya Instagram'da herhangi bir profildeki takip/takipçi sayılarının yanındaki Takip Takibi butonuna tıklayabilirsin.";
       empty.append(h3, p);
       main.append(empty);
       return;
@@ -7627,12 +9624,20 @@
 
     const grid = doc.createElement("div");
     grid.className = "ft-cards";
+    const noMatch = ftElement(doc, "div", "ft-empty", "Kayıtlı profil bulunamadı. Yeni bir profil açmak için Enter tuşuna bas.");
+    noMatch.hidden = true;
+    const cards = [];
+    input.addEventListener("input", () => {
+      const query = ftFoldText(input.value.trim().replace(/^@/, ""));
+      for (const { card, name } of cards) card.hidden = !name.includes(query);
+      noMatch.hidden = cards.some(item => !item.card.hidden);
+    });
     for (const profile of profiles) {
       const card = doc.createElement("div");
       card.className = "ft-card";
       const head = doc.createElement("div");
       head.className = "ft-card-head";
-      head.append(ftMakeAvatar(doc, profile.id, profile.username, null));
+      head.append(ftMakeAvatar(doc, profile.id, profile.username, null, profile.fullName || ""));
       const info = doc.createElement("div");
       info.style.cssText = "min-width:0;flex:1";
       const nameRow = doc.createElement("div");
@@ -7641,7 +9646,9 @@
       const metaRow = doc.createElement("div");
       metaRow.className = "ft-card-meta";
       const count = profile.snapshotIds?.length || 0;
-      metaRow.textContent = count + " kay\u0131t \u00b7 Son: " + ftFormatDateTime(profile.lastSummary?.at || profile.updatedAt);
+      const scannedAt = profile.lastSummary?.at;
+      metaRow.textContent = scannedAt ? "Son tarama: " + ftFormatAgo(scannedAt) + " · " + count + " kayıt" : "Henüz kayıt yok";
+      if (scannedAt) metaRow.title = ftFormatDateTime(scannedAt);
       info.append(nameRow, metaRow);
       head.append(info);
       card.append(head);
@@ -7650,13 +9657,17 @@
       if (s) {
         const stats = doc.createElement("div");
         stats.className = "ft-card-stats";
+        /* Summaries saved by older versions lack the profile's numbers; the record has them. */
+        const last = s.reportedFollowers === undefined ? await ftStore.getSnapshot(profile.id, s.snapId) : null;
+        if (disposed) return;
+        const status = last ? ftSnapshotStatus(last) : ftRecordStatus(s);
         const items = [
-          ["Takip\u00e7i", s.followers + (s.deltaFollowers ? " (" + ftFormatDelta(s.deltaFollowers) + ")" : "")],
-          ["Takip", s.following + (s.deltaFollowing ? " (" + ftFormatDelta(s.deltaFollowing) + ")" : "")],
-          ["Kar\u015f\u0131l\u0131kl\u0131", String(s.mutual)],
-          ["Geri etmeyen", String(s.notFollowingBack)],
-          ["Profil etmiyor", String(s.notFollowedBack)],
-          ["Durum", s.complete ? "Tam" : "Eksik"],
+          ["Takipçi", s.followers.toLocaleString("tr-TR") + (s.deltaFollowers ? " (" + ftFormatDelta(s.deltaFollowers) + ")" : "")],
+          ["Takip", s.following.toLocaleString("tr-TR") + (s.deltaFollowing ? " (" + ftFormatDelta(s.deltaFollowing) + ")" : "")],
+          ["Karşılıklı", String(s.mutual)],
+          ["Geri takip etmeyen", String(s.notFollowingBack)],
+          ["Profilin etmediği", String(s.notFollowedBack)],
+          ["Durum", FT_STATUS_TAG[status].text],
         ];
         for (const [k, v] of items) {
           const box = doc.createElement("div");
@@ -7678,55 +9689,44 @@
           if (s.mutualBreaks > 0) {
             const b = doc.createElement("span");
             b.className = "ft-tag critical";
-            b.textContent = "\u00c7ift y\u00f6nl\u00fc kopma: " + s.mutualBreaks;
+            b.textContent = "Karşılıklı takip bitti: " + s.mutualBreaks;
             alerts.append(b);
           }
           if (s.newNotFollowingBack > 0) {
             const b = doc.createElement("span");
             b.className = "ft-tag danger";
-            b.textContent = "Yeni geri etmeyen: " + s.newNotFollowingBack;
+            b.textContent = "Yeni geri takip etmeyen: " + s.newNotFollowingBack;
             alerts.append(b);
           }
           if (!s.complete) {
             const b = doc.createElement("span");
             b.className = "ft-tag warn";
-            b.textContent = "Son tarama eksik/k\u0131s\u0131tl\u0131";
+            b.textContent = "Son tarama eksik/kısıtlı";
             alerts.append(b);
           }
           card.append(alerts);
         }
       }
 
-      const foot = doc.createElement("div");
-      foot.style.cssText = "display:flex;align-items:center;gap:8px;margin-top:auto";
+      cards.push({ card, name: ftFoldText(nameRow.textContent) });
+      if (scannedAt && Date.now() - scannedAt > 30 * 86400000) metaRow.textContent += " · 30 günden eski";
+      const foot = ftElement(doc, "div", "ft-actions");
+      foot.style.marginTop = "auto";
       const openBtn = doc.createElement("button");
       openBtn.type = "button";
       openBtn.className = "ft-btn primary sm";
-      openBtn.textContent = "A\u00e7";
-      openBtn.addEventListener("click", () => ftNavigateInTab(tab, "id:" + profile.id));
+      openBtn.textContent = s ? "Aç" : "İlk Taramayı Başlat";
+      openBtn.addEventListener("click", () => {
+        if (!s) tab.__ftScanOnOpen = profile.id;
+        ftNavigateInTab(tab, "id:" + profile.id);
+      });
       const extLink = doc.createElement("a");
       extLink.href = "https://www.instagram.com/" + encodeURIComponent(profile.username) + "/";
       extLink.target = "_blank";
       extLink.rel = "noopener";
       extLink.className = "ft-btn sm";
-      extLink.textContent = "Profil \u2197";
+      extLink.textContent = "Profil ↗";
       foot.append(openBtn, extLink);
-
-      const oldCount = Math.max(0, (profile.snapshotIds?.length || 0) - 1);
-      if (oldCount > 0) {
-        const pruneBtn = doc.createElement("button");
-        pruneBtn.type = "button";
-        pruneBtn.className = "ft-btn sm";
-        pruneBtn.textContent = "Eskileri sil (" + oldCount + ")";
-        pruneBtn.title = "Son kay\u0131t hari\u00e7 bu profilin eski kay\u0131tlar\u0131n\u0131 sil";
-        pruneBtn.addEventListener("click", async () => {
-          if (!tab.confirm("@" + profile.username + " i\u00e7in son kay\u0131t hari\u00e7 " + oldCount + " eski kay\u0131t silinsin mi?")) return;
-          const res = await ftStore.pruneOldSnapshots(profile.id, { keepLast: 1 });
-          ftShowToast(doc, res.deletedCount + " eski kay\u0131t silindi.");
-          ftRenderDashboard(tab);
-        });
-        foot.append(pruneBtn);
-      }
 
       const delBtn = doc.createElement("button");
       delBtn.type = "button";
@@ -7734,15 +9734,20 @@
       delBtn.style.marginLeft = "auto";
       delBtn.textContent = "Sil";
       delBtn.addEventListener("click", async () => {
-        if (!tab.confirm("@" + profile.username + " profilinin t\u00fcm takip kay\u0131tlar\u0131 silinsin mi?")) return;
+        if (!(await confirmDelete("@" + profile.username + " profilinin tüm takip kayıtları silinsin mi?", profile))) return;
         await ftStore.deleteProfile(profile.id);
-        ftRenderDashboard(tab);
+        await redraw("@" + profile.username + " silindi.");
       });
-      foot.append(delBtn);
+      const cardName = ftButton(doc, nameRow.textContent, () => openBtn.click(), "ft-card-target");
+      cardName.title = nameRow.textContent;
+      nameRow.textContent = "";
+      nameRow.append(cardName);
+      const backup = ftButton(doc, "JSON Yedek", () => ftDownloadBackup(tab, profile.id, profile.username));
+      foot.append(ftMakeMenu(doc, [backup, delBtn]));
       card.append(foot);
       grid.append(card);
     }
-    main.append(grid);
+    main.append(grid, noMatch);
   }
 
   async function ftRenderProfile(tab, targetRef) {
@@ -7757,11 +9762,8 @@
       activeTab: "changes",
       changeFilter: "all",
       listFilter: "all",
-      hideVerified: false,
-      hidePrivate: false,
-      hideLarge: false,
-      speed: ftGetSpeedMode().key,
-      sortBy: "newFirst",
+      ...ftLoadFilters(),
+      lastList: "notFollowingBack",
       search: "",
       shownLimit: FT_PAGE_LIMIT,
       scanning: false,
@@ -7820,9 +9822,10 @@
     };
 
     await resolveTarget();
-    const { doc, main } = ftPrepareDocument(tab, "@" + state.username + " \u00b7 Takip Takibi");
+    const { doc, main } = ftPrepareDocument(tab, "@" + state.username + " · Takip Takibi");
 
     const stopTheme = ftBindThemeLiveSync(tab);
+    const stopMenu = ftBindMenuClosing(doc);
     const onChannelMsg = async ({ data }) => {
       if (state.disposed || state.scanning || data?.type === "theme" || data?.type === "themeMode") return;
       if (data?.type === "deleted" && state.profile && data.profileId === state.profile.id) {
@@ -7834,16 +9837,28 @@
         render();
       }
     };
+    tab.__ftProfileHash = tab.location?.hash;
+    tab.__ftMayLeave = () => {
+      if (state.saving) {
+        ftShowToast(doc, "Kayıt tamamlanana kadar bekle.");
+        return false;
+      }
+      if (!state.scanning && !state.resumeContext) return true;
+      return tab.confirm("Bu sayfadan ayrılırsan işlem duracak ve kaydedilmemiş ilerleme silinecek. Ayrılmak istiyor musun?");
+    };
     const onBeforeUnload = event => {
-      if (!state.scanning) return;
-      const msg = "Tarama devam ediyor; sayfadan ayr\u0131l\u0131rsan tarama kesilir.";
+      if (!state.scanning && !state.resumeContext) return;
+      const msg = "Sayfadan ayrılırsan kaydedilmemiş ilerleme silinecek.";
       event.preventDefault();
       event.returnValue = msg;
       return msg;
     };
     const dispose = () => {
       state.disposed = true;
+      delete tab.__ftMayLeave;
+      delete tab.__ftProfileHash;
       stopTheme();
+      stopMenu();
       state.controller?.cancel();
       ftChannel?.removeEventListener("message", onChannelMsg);
       tab.removeEventListener("beforeunload", onBeforeUnload);
@@ -7854,24 +9869,32 @@
     tab.addEventListener("beforeunload", onBeforeUnload);
     tab.addEventListener("pagehide", dispose);
 
+    let selection;
     const getSelection = () => {
+      if (selection?.snapshots === state.snapshots && selection.base === state.baseSnapId &&
+          selection.target === state.targetSnapId) return selection;
       const targetIdx = state.snapshots.findIndex(s => s.id === state.targetSnapId);
       const targetSnap = targetIdx >= 0 ? state.snapshots[targetIdx] : null;
       const baseSnap = state.baseSnapId ? (state.snapshots.find(s => s.id === state.baseSnapId) || null) : null;
       const validBase = baseSnap && targetSnap && baseSnap.at < targetSnap.at ? baseSnap : null;
       const diff = targetSnap ? ftComputeDiff(validBase, targetSnap, state.snapshots) : null;
       const upToTarget = targetIdx >= 0 ? state.snapshots.slice(0, targetIdx + 1) : [];
-      return { targetIdx, targetSnap, baseSnap: validBase, diff, upToTarget };
+      selection = { snapshots: state.snapshots, base: state.baseSnapId, target: state.targetSnapId,
+        targetIdx, targetSnap, baseSnap: validBase, diff, upToTarget };
+      return selection;
     };
 
     const runScan = async (useResume = false, skipLargeWarn = false) => {
-      if (state.scanning) return;
+      if (state.scanning || state.disposed) return;
       state.pendingLargeConfirm = null;
       state.lastError = null;
       state.scanning = true;
-      state.scanTitle = "Tarama devam ediyor...";
+      state.retryAction = () => runScan();
+      state.scanStarted = Date.now();
+      state.preparingCancelled = false;
+      state.scanTitle = "Tarama devam ediyor";
       state.percent = 0;
-      state.scanProgress = { phase: "meta", fetched: 0, expected: null, page: 0, message: "Profil bilgisi al\u0131n\u0131yor..." };
+      state.scanProgress = { phase: "meta", fetched: 0, expected: null, page: 0, message: "Profil bilgisi alınıyor..." };
       render();
 
       let checkLost = false;
@@ -7879,11 +9902,15 @@
       try {
         if (!resumeCtx && !skipLargeWarn) {
           const meta = await ftFetchProfileMeta(state.username, state.profile?.id || null);
-          if (!meta.canAccess) {
-            throw new Error("Bu hesap gizli ve takip etmiyorsun; takip\u00e7i/takip listesi al\u0131namaz.");
+          if (state.disposed) return;
+          if (state.preparingCancelled) {
+            ftShowToast(doc, "Tarama iptal edildi.");
+            return;
           }
-          const totalExpected = (meta.reportedFollowers || 0) + (meta.reportedFollowing || 0);
-          const speedCfg = FT_SPEED_MODES[state.speed] || ftGetSpeedMode();
+          if (!meta.canAccess) {
+            throw new Error("Bu hesap gizli ve takip etmiyorsun; takipçi/takip listesi alınamaz.");
+          }
+          const totalExpected = ftAccountTotal(meta);
           if (totalExpected >= FT_LARGE_ACCOUNT_THRESHOLD) {
             state.scanning = false;
             state.scanProgress = null;
@@ -7897,7 +9924,7 @@
               meta,
               totalExpected,
               estPages,
-              estMinutes: Math.max(1, Math.round((estPages * speedCfg.estSecPerPage) / 60)),
+              estMinutes: Math.max(1, Math.round((estPages * ftChoosePace(totalExpected).estSecPerPage) / 60)),
             };
             render();
             return;
@@ -7912,11 +9939,16 @@
         const controller = ftCreateScanController(tab, info => {
           state.scanProgress = info;
           updateProgressBarOnly();
-        }, { speed: state.speed });
+        }, { pace: ftChoosePace(ftAccountTotal(resumeCtx?.meta)) });
         state.controller = controller;
         render();
 
         const result = await ftScanProfile(state.username, controller, resumeCtx, state.profile?.id || null);
+        if (state.disposed || controller.cancelled) return;
+        state.saving = true;
+        state.scanTitle = "Kaydediliyor";
+        state.scanProgress = { message: "Kayıt oluşturuluyor…", percent: 100 };
+        render();
         const saved = await ftStore.saveScanResult({
           meta: result.meta,
           followersUsers: result.followersUsers,
@@ -7924,6 +9956,7 @@
           quality: result.quality,
           at: Date.now(),
         });
+        if (state.disposed) return;
         state.profile = saved.profile;
         state.username = saved.profile.username;
         state.users = saved.userDict;
@@ -7938,20 +9971,29 @@
         state.changeFilter = "all";
         state.listFilter = "all";
         state.shownLimit = FT_PAGE_LIMIT;
-        doc.title = "@" + state.username + " \u00b7 Takip Takibi";
-        const fixNote = result.verifiedFixes ? ", " + result.verifiedFixes + " eksik ili\u015fki do\u011fruland\u0131" : "";
+        doc.title = "@" + state.username + " · Takip Takibi";
+        const fixNote = result.verifiedFixes ? ", " + result.verifiedFixes + " eksik ilişki doğrulandı" : "";
         /* After an incomplete scan many accounts only seem to have left. */
         checkLost = result.quality.allComplete;
-        ftShowToast(doc, "Tarama tamamland\u0131 ve kaydedildi (" + result.followersUsers.length + " takip\u00e7i, " + result.followingUsers.length + " takip" + fixNote + ").");
+        ftShowToast(doc, "Tarama tamamlandı ve kaydedildi (" + result.followersUsers.length + " takipçi, " + result.followingUsers.length + " takip" + fixNote + ").");
       } catch (error) {
+        if (state.preparingCancelled) {
+          if (!state.disposed) ftShowToast(doc, "Tarama iptal edildi.");
+          return;
+        }
         if (error.resumeContext) state.resumeContext = error.resumeContext;
-        state.lastError = error.message || "Tarama tamamlanamad\u0131.";
-        ftShowToast(doc, state.lastError);
+        if (state.disposed) return;
+        if (error.cancelled) {
+          ftShowToast(doc, "Tarama iptal edildi.");
+        } else {
+          state.lastError = error.message || "Tarama tamamlanamadı.";
+        }
       } finally {
+        state.saving = false;
         state.scanning = false;
         state.controller = null;
         state.scanProgress = null;
-        render();
+        if (!state.disposed) render();
       }
       if (checkLost) await runStatusChecks(FT_AUTO_STATUS_CHECKS);
     };
@@ -7974,7 +10016,7 @@
       const controller = state.controller = ftCreateScanController(tab, info => {
         state.scanProgress = info;
         updateProgressBarOnly();
-      }, { speed: state.speed, delayRange: FT_COUNT_DELAYS[state.speed] });
+      }, { delayRange: ftChoosePace().countDelayRange });
       render();
       let closed = 0;
       try {
@@ -7994,9 +10036,9 @@
             await controller.sleep(minDelay + Math.random() * (maxDelay - minDelay), { ...progress, fetched: index + 1 });
           }
         }
-        ftShowToast(doc, closed ? closed + " hesap kapanmış (dondurulmuş veya silinmiş)." : "Kontrol edilenler arasında kapandığı doğrulanan hesap yok.");
+        if (!state.disposed) ftShowToast(doc, closed ? closed + " hesaba erişilemiyor." : "Kontrol edilenler arasında erişilemeyen hesap bulunmadı.");
       } catch (error) {
-        if (!state.disposed) ftShowToast(doc, controller.cancelled ? "Hesap kontrolü durduruldu." : error.message);
+        if (!state.disposed) ftShowToast(doc, controller.cancelled ? "Hesap kontrolü durduruldu." : error.message, !controller.cancelled);
       } finally {
         state.scanning = false;
         state.controller = null;
@@ -8006,31 +10048,31 @@
     };
 
     const runFollowerCounts = async () => {
-      if (state.scanning || !state.profile) return;
+      if (state.scanning || state.disposed || !state.profile) return;
       const targets = idsWithoutCount(getSelection()).map(id => ({ id, username: userDisplay(id).u }));
       if (!targets.length) return;
       const profileId = state.profile.id;
       state.lastError = null;
       state.scanning = true;
-      state.scanTitle = "Takip\u00e7i say\u0131lar\u0131 al\u0131n\u0131yor...";
+      state.retryAction = runFollowerCounts;
+      state.scanTitle = "Takipçi sayıları alınıyor...";
       state.percent = 0;
-      state.scanProgress = { phase: "counts", fetched: 0, expected: targets.length, page: 0, message: "Haz\u0131rlan\u0131yor..." };
+      state.scanProgress = { phase: "counts", fetched: 0, expected: targets.length, page: 0, message: "Hazırlanıyor..." };
       const controller = state.controller = ftCreateScanController(tab, info => {
         state.scanProgress = info;
         updateProgressBarOnly();
-      }, { speed: state.speed, delayRange: FT_COUNT_DELAYS[state.speed] });
+      }, { delayRange: ftChoosePace().countDelayRange });
       render();
       try {
         const { done, unreadable } = await ftLookUpFollowerCounts(targets, controller, async results => {
           state.users = await ftStore.saveFollowerCounts(profileId, results);
         });
-        ftShowToast(doc, (done - unreadable) + " hesab\u0131n takip\u00e7i say\u0131s\u0131 kontrol edildi" + (unreadable ? ", " + unreadable + " hesab\u0131nki okunamad\u0131." : "."));
+        if (!state.disposed) ftShowToast(doc, (done - unreadable) + " hesabın takipçi sayısı kontrol edildi" + (unreadable ? ", " + unreadable + " hesabınki okunamadı." : "."), unreadable > 0);
       } catch (error) {
         if (controller.cancelled) {
-          ftShowToast(doc, "Durduruldu; al\u0131nan say\u0131lar kaydedildi.");
+          if (!state.disposed) ftShowToast(doc, "Durduruldu. Alınan sayılar kaydedildi.");
         } else {
-          state.lastError = error.message || "Takip\u00e7i say\u0131lar\u0131 al\u0131namad\u0131.";
-          ftShowToast(doc, state.lastError);
+          state.lastError = error.message || "Takipçi sayıları alınamadı.";
         }
       } finally {
         state.scanning = false;
@@ -8044,12 +10086,18 @@
       const msgEl = doc.querySelector("[data-ft-prog-msg]");
       const fillEl = doc.querySelector("[data-ft-prog-fill]");
       const pauseBtn = doc.querySelector("[data-ft-pause]");
-      if (!msgEl || !state.scanProgress) return;
-      msgEl.textContent = state.scanProgress.message || "\u0130\u015fleniyor...";
+      if (state.disposed || !msgEl || !state.scanProgress) return;
+      msgEl.textContent = state.scanProgress.message || "İşleniyor...";
       if (fillEl) {
         /* Never backwards: Instagram's own totals are only approximate. */
         state.percent = Math.max(state.percent, state.scanProgress.percent || 0);
         fillEl.style.width = state.percent + "%";
+        fillEl.parentElement.setAttribute("aria-valuenow", String(state.percent));
+        fillEl.parentElement.setAttribute("aria-valuetext", msgEl.textContent);
+        const elapsed = Date.now() - state.scanStarted;
+        if (!state.controller?.paused && state.scanTitle === "Tarama devam ediyor" && elapsed > 20000 && state.percent >= 10 && state.percent < 95) {
+          msgEl.textContent += " · Yaklaşık " + Math.ceil(elapsed * (100 - state.percent) / state.percent / 60000) + " dk kaldı";
+        }
         const titleEl = doc.querySelector("[data-ft-prog-title]");
         if (titleEl) titleEl.textContent = state.scanTitle + " %" + state.percent;
       }
@@ -8073,12 +10121,25 @@
       };
     };
 
+    const searchIndex = new WeakMap();
+    const streakCache = new WeakMap();
+    let previousSearch;
+    let terms = [];
     const matchesSearch = (id, extraText = "") => {
-      const q = state.search.trim().toLowerCase();
-      if (!q) return true;
-      const u = userDisplay(id);
-      const hay = (u.u + " " + u.n + " " + u.id + " " + u.h.map(x => x[1]).join(" ") + " " + extraText).toLowerCase();
-      return q.split(/\s+/).every(word => hay.includes(word));
+      if (previousSearch !== state.search) {
+        previousSearch = state.search;
+        terms = ftFoldText(state.search).trim().split(/\s+/).filter(Boolean);
+      }
+      if (!terms.length) return true;
+      const record = state.users[id];
+      let hay = record && searchIndex.get(record);
+      if (!hay) {
+        const u = userDisplay(id);
+        hay = ftFoldText([u.u, u.n, id, ...u.h.map(x => x[1])].join(" "));
+        if (record) searchIndex.set(record, hay);
+      }
+      if (extraText) hay += " " + ftFoldText(extraText);
+      return terms.every(word => hay.includes(word));
     };
 
     const isOwnProfile = () => {
@@ -8090,7 +10151,7 @@
       const u = userDisplay(id);
       const row = doc.createElement("div");
       row.className = "ft-row";
-      row.append(ftMakeAvatar(doc, id, u.u, state.sessionPics.get(id)));
+      row.append(ftMakeAvatar(doc, id, u.u, state.sessionPics.get(id), u.n));
 
       const body = doc.createElement("div");
       body.className = "ft-user-main";
@@ -8110,38 +10171,41 @@
         fn.title = u.n;
         top.append(fn);
       }
+      const traits = ftElement(doc, "div", "ft-tags");
+      const relations = ftElement(doc, "div", "ft-tags");
       if (u.v) {
         const vb = doc.createElement("span");
         vb.className = "ft-tag info";
-        vb.textContent = "Onayl\u0131";
-        top.append(vb);
+        vb.textContent = "Onaylı";
+        traits.append(vb);
       }
       if (u.p) {
         const pb = doc.createElement("span");
         pb.className = "ft-tag muted";
         pb.textContent = "Gizli";
-        top.append(pb);
+        traits.append(pb);
       }
       if (u.f !== null) {
         const fb = doc.createElement("span");
         fb.className = "ft-tag muted";
-        fb.textContent = u.f.toLocaleString("tr-TR") + " takip\u00e7i";
-        top.append(fb);
+        fb.textContent = u.f.toLocaleString("tr-TR") + " takipçi";
+        traits.append(fb);
       }
       if (u.s === "gone") {
         const closed = doc.createElement("span");
         closed.className = "ft-tag critical";
-        closed.textContent = "Hesap kapalı (dondurulmuş veya silinmiş)";
-        closed.title = "Kontrol: " + ftFormatDateTime(u.sa) + ". Instagram hangisi olduğunu bildirmez; seni engelleyen bir hesap da böyle görünebilir.";
-        top.append(closed);
+        closed.textContent = "Hesaba erişilemiyor";
+        closed.title = "Kontrol: " + ftFormatDateTime(u.sa) + ". Hesap dondurulmuş, silinmiş veya seni engellemiş olabilir. Instagram kesin nedeni bildirmiyor.";
+        traits.append(closed);
       }
       for (const b of badges) {
         const tag = doc.createElement("span");
         tag.className = "ft-tag " + (b.tone || "muted");
         tag.textContent = b.text;
         if (b.title) tag.title = b.title;
-        top.append(tag);
+        relations.append(tag);
       }
+      top.append(traits, relations);
       body.append(top);
 
       if (subtitle || u.h.length) {
@@ -8150,7 +10214,7 @@
         const parts = [];
         if (subtitle) parts.push(subtitle);
         if (u.h.length) parts.push("Eski ad: @" + u.h[u.h.length - 1][1]);
-        meta.textContent = parts.join(" \u00b7 ");
+        meta.textContent = parts.join(" · ");
         body.append(meta);
       }
       row.append(body);
@@ -8171,7 +10235,7 @@
           const checkBtn = doc.createElement("button");
           checkBtn.type = "button";
           checkBtn.className = "ft-btn sm";
-          checkBtn.title = "Bu hesab\u0131n aktif mi yoksa dondurulmu\u015f/silinmi\u015f/engellemi\u015f mi oldu\u011funu tek istekle kontrol et";
+          checkBtn.title = "Bu hesabın aktif mi yoksa dondurulmuş/silinmiş/engellemiş mi olduğunu tek istekle kontrol et";
           checkBtn.textContent = u.s === "gone" ? "Tekrar kontrol et" : "Durumu kontrol et";
           checkBtn.addEventListener("click", async () => {
             checkBtn.disabled = true;
@@ -8189,8 +10253,9 @@
 
       const histBtn = doc.createElement("button");
       histBtn.type = "button";
-      histBtn.className = "ft-btn sm";
-      histBtn.textContent = "Ge\u00e7mi\u015f";
+      histBtn.className = "ft-btn sm ft-history";
+      histBtn.setAttribute("aria-label", "Geçmiş · @" + u.u);
+      histBtn.append(icon(doc, "history"), ftElement(doc, "span", "", "Geçmiş"));
       histBtn.addEventListener("click", () => ftOpenUserModal(doc, {
         userId: id,
         user: state.users[id],
@@ -8203,13 +10268,15 @@
       return row;
     };
 
-    const passesHideFilters = id => {
-      if (!state.hideVerified && !state.hidePrivate && !state.hideLarge) return true;
+    /* Each trait's accounts are shown, hidden or the only ones shown. An account whose follower
+       count isn't known is never hidden, and is among the "only" ones just with keepUnknown. */
+    const filtering = () => Object.values(state.filters).some(mode => mode !== "show");
+    const passesFilters = (id, keepUnknown = false) => {
+      if (!filtering()) return true;
       const u = userDisplay(id);
-      if (state.hideVerified && u.v) return false;
-      if (state.hidePrivate && u.p) return false;
-      if (state.hideLarge && u.f !== null && u.f >= FT_LARGE_FOLLOWERS) return false;
-      return true;
+      const fits = (mode, has) => mode === "show" || (mode === "only") === has;
+      return fits(state.filters.verified, u.v) && fits(state.filters.private, u.p) &&
+        ((keepUnknown && u.f === null) || fits(state.filters.large, u.f !== null && u.f >= FT_LARGE_FOLLOWERS));
     };
 
     /* The accounts in the list now showing whose follower count isn't known (or is old). */
@@ -8217,64 +10284,62 @@
       if (!diff || state.activeTab === "history") return [];
       let ids = [];
       if (state.activeTab !== "changes") {
-        ids = getFilteredStateList(diff, upToTarget).map(item => item.id);
+        ids = getFilteredStateList(diff, upToTarget, true).map(item => item.id);
       } else {
-        if (state.changeFilter !== "usernames") ids = getFilteredTransitions(diff).map(tr => tr.id);
-        if (state.changeFilter === "usernames" || state.changeFilter === "all") {
-          ids.push(...diff.usernameChanges.filter(c => passesHideFilters(c.id) && matchesSearch(c.id, c.from + " " + c.to)).map(c => c.id));
-        }
+        ids = changeEvents(diff, true).map(event => event.id);
       }
       return [...new Set(ids)].filter(id => ftNeedsFollowerCount(state.users[id]));
+    };
+
+    /* One event stream for the list, clipboard and CSV. Renames are distinct events. */
+    const changeEvents = (diff, keepUnknown = false) => {
+      const items = state.changeFilter === "usernames" ? [] : getFilteredTransitions(diff, keepUnknown);
+      if (state.changeFilter === "all" || state.changeFilter === "usernames") {
+        for (const c of diff.usernameChanges) {
+          if (passesFilters(c.id, keepUnknown) && matchesSearch(c.id, c.from + " " + c.to)) items.push({ ...c, rename: true });
+        }
+      }
+      return items;
     };
 
     const collectCurrentCsv = (sel) => {
       const { diff, upToTarget } = sel;
       if (!diff) return null;
       if (state.activeTab === "changes") {
-        const items = getFilteredTransitions(diff);
-        if (state.changeFilter === "usernames") {
-          const rows = diff.usernameChanges.filter(c => passesHideFilters(c.id) && matchesSearch(c.id, c.from + " " + c.to)).map(c => [
-            c.id, c.from, c.to, userDisplay(c.id).n,
-          ]);
-          return { name: "kullanici-adi-degisiklikleri", headers: ["ID", "Eski Kullan\u0131c\u0131 Ad\u0131", "Yeni Kullan\u0131c\u0131 Ad\u0131", "Ad"], rows };
-        }
-        const rows = items.map(tr => {
-          const u = userDisplay(tr.id);
-          return [tr.id, u.u, u.n, tr.key, tr.meta.label, tr.reappeared ? "Geri d\u00f6nd\u00fc" : "", "https://www.instagram.com/" + u.u + "/"];
+        const rows = changeEvents(diff).map(event => {
+          const u = userDisplay(event.id);
+          return [event.id, u.u, u.n, event.rename ? "Kullanıcı adı" : "Takip ilişkisi",
+            event.rename ? event.from : FT_STATE_LABEL[event.from], event.rename ? event.to : FT_STATE_LABEL[event.to],
+            event.rename ? "Kullanıcı adı değişti" : event.meta.label,
+            event.reappeared ? "Geri döndü" : "", "https://www.instagram.com/" + u.u + "/"];
         });
-        return { name: "degisimler-" + state.changeFilter, headers: ["ID", "Kullan\u0131c\u0131 Ad\u0131", "Ad", "Ge\u00e7i\u015f", "A\u00e7\u0131klama", "Not", "Profil"], rows };
+        return { name: "degisimler-" + state.changeFilter, headers: ["ID", "Kullanıcı Adı", "Ad", "Olay", "Eski değer", "Yeni değer", "Açıklama", "Not", "Profil"], rows };
       }
       if (state.activeTab === "history") {
         const rows = [...state.snapshots].reverse().map(snap => {
           const sets = snap._sets || (snap._sets = ftComputeSnapshotSets(snap));
-          return [ftFormatDateTime(snap.at), sets.followers.length, sets.following.length, sets.notFollowingBack.length, sets.notFollowedBack.length, sets.mutual.length, snap.complete?.followers !== false && snap.complete?.following !== false ? "Tam" : "Eksik", snap.note || ""];
+          return [ftFormatDateTime(snap.at), sets.followers.length, sets.following.length, sets.notFollowingBack.length, sets.notFollowedBack.length, sets.mutual.length, FT_STATUS_TAG[ftSnapshotStatus(snap)].text, snap.note || ""];
         });
-        return { name: "kayit-gecmisi", headers: ["Tarih", "Takip\u00e7i", "Takip", "Geri Etmeyen", "Profil Etmiyor", "Kar\u015f\u0131l\u0131kl\u0131", "Durum", "Not"], rows };
+        return { name: "kayit-gecmisi", headers: ["Tarih", "Takipçi", "Takip", "Geri Takip Etmeyen", "Profilin Etmediği", "Karşılıklı", "Durum", "Not"], rows };
       }
       const listIds = getFilteredStateList(diff, upToTarget);
       const rows = listIds.map(item => {
         const u = userDisplay(item.id);
         return [item.id, u.u, u.n, item.streak ? item.streak.scans + " tarama (" + ftFormatShortDate(item.streak.sinceAt) + ")" : "", item.transition ? item.transition.meta.label : "", "https://www.instagram.com/" + u.u + "/"];
       });
-      return { name: state.activeTab, headers: ["ID", "Kullan\u0131c\u0131 Ad\u0131", "Ad", "S\u00fcre", "Son Ge\u00e7i\u015f", "Profil"], rows };
+      return { name: state.activeTab, headers: ["ID", "Kullanıcı Adı", "Ad", "Süre", "Son Geçiş", "Profil"], rows };
     };
 
     const collectCurrentUsernames = (sel) => {
       const { diff, upToTarget } = sel;
       if (!diff || state.activeTab === "history") return [];
       if (state.activeTab === "changes") {
-        if (state.changeFilter === "usernames") {
-          return diff.usernameChanges
-            .filter(c => passesHideFilters(c.id) && matchesSearch(c.id, c.from + " " + c.to))
-            .map(c => c.to);
-        }
-        return getFilteredTransitions(diff).map(tr => userDisplay(tr.id).u);
+        return changeEvents(diff).map(event => userDisplay(event.id).u);
       }
       return getFilteredStateList(diff, upToTarget).map(item => item.user.u);
     };
 
-    const getFilteredTransitions = diff => {
-      if (!diff || diff.isBaseline) return [];
+    const changePool = diff => {
       const f = state.changeFilter;
       let pool = diff.transitions;
       if (f === "mutualBreaks") pool = diff.mutualBreaks;
@@ -8289,10 +10354,20 @@
       else if (f === "becameMutual") pool = [...diff.byKey["O->M"], ...diff.byKey["I->M"], ...diff.byKey["N->M"]];
       else if (f === "reappeared") pool = diff.reappeared;
       else if (f === "closed") pool = closedLost(diff);
-      return pool.filter(tr => passesHideFilters(tr.id) && matchesSearch(tr.id, tr.meta.label + " " + tr.key));
+      return pool;
     };
 
-    const getFilteredStateList = (diff, upToTarget) => {
+    const getFilteredTransitions = (diff, keepUnknown = false) => {
+      if (!diff || diff.isBaseline) return [];
+      return changePool(diff).filter(tr => passesFilters(tr.id, keepUnknown) && matchesSearch(tr.id, tr.meta.label + " " + tr.key));
+    };
+
+    const effectiveSort = (duration, counts) => {
+      if ((!duration && ["longest", "newest"].includes(state.sortBy)) || (!counts && state.sortBy === "count")) return "newFirst";
+      return state.sortBy;
+    };
+
+    const getFilteredStateList = (diff, upToTarget, keepUnknown = false) => {
       const tabKey = state.activeTab;
       const targetState = tabKey === "notFollowingBack" ? "O"
         : tabKey === "notFollowedBack" ? "I"
@@ -8303,7 +10378,10 @@
         : tabKey === "mutual" ? diff.curr.mutual
         : tabKey === "followers" ? diff.curr.followers
         : diff.curr.following;
-      const streaks = targetState ? ftComputeStreaks(targetState, upToTarget) : new Map();
+      if (!streakCache.has(upToTarget)) streakCache.set(upToTarget, new Map());
+      const cache = streakCache.get(upToTarget);
+      if (targetState && !cache.has(targetState)) cache.set(targetState, ftComputeStreaks(targetState, upToTarget));
+      const streaks = cache.get(targetState);
 
       let items = ids.map(id => {
         const tr = diff.transitionById.get(id) || null;
@@ -8314,7 +10392,7 @@
           (tabKey === "followers" && !diff.prev?.followersSet.has(id)) ||
           (tabKey === "following" && !diff.prev?.followingSet.has(id))
         );
-        return { id, user: userDisplay(id), streak: streaks.get(id) || null, transition: tr, isNewInTab };
+        return { id, user: userDisplay(id), streak: streaks?.get(id) || null, transition: tr, isNewInTab };
       });
 
       const lf = state.listFilter;
@@ -8323,16 +10401,25 @@
       else if (lf === "N->O") items = items.filter(x => x.transition?.key === "N->O");
       else if (lf === "M->I") items = items.filter(x => x.transition?.key === "M->I");
       else if (lf === "N->I") items = items.filter(x => x.transition?.key === "N->I");
-      else if (lf === "private") items = items.filter(x => x.user.p);
-      else if (lf === "verified") items = items.filter(x => x.user.v);
 
-      items = items.filter(x => passesHideFilters(x.id) && matchesSearch(x.id));
+      items = items.filter(x => passesFilters(x.id, keepUnknown) && matchesSearch(x.id));
 
-      if (state.sortBy === "alpha") {
+      if (keepUnknown) return items;
+      return sortList(items, tabKey, ids);
+    };
+
+    const sortList = (items, tabKey, ids) => {
+      const sortBy = effectiveSort(["notFollowingBack", "notFollowedBack", "mutual"].includes(tabKey),
+        ids.some(id => typeof state.users[id]?.f === "number"));
+      if (sortBy === "count") {
+        items.sort((a, b) => (b.user.f ?? -1) - (a.user.f ?? -1) || a.user.u.localeCompare(b.user.u));
+      } else if (sortBy === "reverse") {
+        items.sort((a, b) => b.user.u.localeCompare(a.user.u));
+      } else if (sortBy === "alpha") {
         items.sort((a, b) => a.user.u.localeCompare(b.user.u));
-      } else if (state.sortBy === "longest") {
+      } else if (sortBy === "longest") {
         items.sort((a, b) => ((b.streak?.scans || 0) - (a.streak?.scans || 0)) || a.user.u.localeCompare(b.user.u));
-      } else if (state.sortBy === "newest") {
+      } else if (sortBy === "newest") {
         items.sort((a, b) => ((a.streak?.scans || 0) - (b.streak?.scans || 0)) || a.user.u.localeCompare(b.user.u));
       } else {
         items.sort((a, b) => {
@@ -8346,8 +10433,16 @@
       return items;
     };
 
+    let listActions = [];
     const render = () => {
+      const previous = doc.activeElement;
+      const key = previous?.dataset?.ftFocus;
+      draw();
+      if (key) main.querySelector('[data-ft-focus="' + key + '"]')?.focus({ preventScroll: true });
+    };
+    const draw = () => {
       const sel = getSelection();
+      listActions = [];
       main.textContent = "";
 
       /* Top header */
@@ -8355,92 +10450,72 @@
       top.className = "ft-top";
       const titleGroup = doc.createElement("div");
       titleGroup.className = "ft-title-group";
-      const crumb = doc.createElement("span");
+      const crumb = doc.createElement("button");
+      crumb.type = "button";
       crumb.className = "ft-crumb";
-      crumb.textContent = "\u2190 T\u00fcm Profiller";
+      crumb.append(icon(doc, "back"), "Tüm Profiller");
       crumb.addEventListener("click", () => ftNavigateInTab(tab, null));
       const h1 = doc.createElement("h1");
-      h1.textContent = "@" + state.username;
+      const ext = ftElement(doc, "a", "ft-profile", "@" + state.username);
+      ext.href = "https://www.instagram.com/" + encodeURIComponent(state.username) + "/";
+      ext.target = "_blank";
+      ext.rel = "noopener";
+      ext.title = "Profili Instagram’da aç";
+      ext.append(icon(doc, "external"));
+      h1.append(ext);
       if (state.profile?.fullName) {
         const sub = doc.createElement("span");
         sub.className = "ft-sub";
         sub.textContent = state.profile.fullName;
         h1.append(sub);
       }
-      const ext = doc.createElement("a");
-      ext.href = "https://www.instagram.com/" + encodeURIComponent(state.username) + "/";
-      ext.target = "_blank";
-      ext.rel = "noopener";
-      ext.style.cssText = "font-size:13px;font-weight:600";
-      ext.textContent = "Profil \u2197";
-      h1.append(ext);
       titleGroup.append(crumb, h1);
+      const latest = state.snapshots[state.snapshots.length - 1];
+      if (latest) {
+        const info = ftElement(doc, "div", "ft-card-meta", "Son tarama · " + ftFormatAgo(latest.at) +
+          " · " + state.snapshots.length + " kayıt · " + FT_STATUS_TAG[ftSnapshotStatus(latest)].text);
+        if (sel.targetSnap !== latest) info.append(" · Geçmiş kayıt inceleniyor");
+        titleGroup.append(info);
+      }
 
       const actions = doc.createElement("div");
       actions.className = "ft-actions";
-      const speedSel = doc.createElement("select");
-      speedSel.className = "ft-select";
-      speedSel.disabled = state.scanning;
-      speedSel.title = "Tarama h\u0131z\u0131 (429 g\u00f6r\u00fcl\u00fcrse otomatik yava\u015flar)";
-      for (const cfg of Object.values(FT_SPEED_MODES)) {
-        const opt = doc.createElement("option");
-        opt.value = cfg.key;
-        opt.textContent = "H\u0131z: " + cfg.label;
-        speedSel.append(opt);
-      }
-      speedSel.value = state.speed;
-      speedSel.addEventListener("change", () => {
-        state.speed = speedSel.value;
-        ftSetSpeedMode(state.speed);
-      });
-      actions.append(speedSel);
-
       const scanBtn = doc.createElement("button");
       scanBtn.type = "button";
       scanBtn.className = "ft-btn primary";
       scanBtn.disabled = state.scanning;
-      scanBtn.textContent = state.snapshots.length ? "Yeni Tarama Ba\u015flat" : "\u0130lk Taramay\u0131 Ba\u015flat";
+      scanBtn.textContent = state.snapshots.length ? "Yeni Tarama Başlat" : "İlk Taramayı Başlat";
       scanBtn.addEventListener("click", () => runScan(false, false));
       actions.append(scanBtn);
 
-      if (state.resumeContext && !state.scanning) {
-        const resumeBtn = doc.createElement("button");
-        resumeBtn.type = "button";
-        resumeBtn.className = "ft-btn";
-        resumeBtn.textContent = "Kald\u0131\u011f\u0131 Yerden Devam Et";
-        resumeBtn.addEventListener("click", () => runScan(true, true));
-        actions.append(resumeBtn);
-      }
-
+      const menuItems = [];
       if (state.profile) {
         const jsonBtn = doc.createElement("button");
         jsonBtn.type = "button";
         jsonBtn.className = "ft-btn";
         jsonBtn.textContent = "JSON Yedek";
-        jsonBtn.addEventListener("click", async () => {
-          const backup = await ftStore.exportBackup(state.profile.id);
-          ftDownloadText(tab, JSON.stringify(backup, null, 2), state.username + "-takip-yedek-" + fileStamp() + ".json", "application/json");
-        });
-        actions.append(jsonBtn);
+        jsonBtn.addEventListener("click", () => ftDownloadBackup(tab, state.profile.id, state.username));
+        menuItems.push(jsonBtn);
       }
 
       const importBtn = doc.createElement("button");
       importBtn.type = "button";
       importBtn.className = "ft-btn";
-      importBtn.textContent = "Yedek Y\u00fckle";
+      importBtn.textContent = "Yedek Yükle";
       importBtn.addEventListener("click", () => ftOpenBackupImport(doc, async () => {
         await resolveTarget();
         render();
       }));
-      actions.append(importBtn);
+      importBtn.disabled = state.scanning;
+      menuItems.push(importBtn);
 
       if (sel.diff) {
-        if (state.activeTab !== "history") {
+        if (state.activeTab !== "history" && !(sel.diff.isBaseline && state.activeTab === "changes")) {
           const copyBtn = doc.createElement("button");
           copyBtn.type = "button";
           copyBtn.className = "ft-btn";
           copyBtn.textContent = "Listeyi Kopyala";
-          copyBtn.title = "Ge\u00e7erli sekmedeki filtrelenmi\u015f kullan\u0131c\u0131 adlar\u0131n\u0131 panoya kopyala";
+          copyBtn.title = "Geçerli sekmedeki filtrelenmiş kullanıcı adlarını panoya kopyala";
           copyBtn.addEventListener("click", async () => {
             const names = [...new Set(collectCurrentUsernames(sel).filter(Boolean))];
             if (!names.length) {
@@ -8452,31 +10527,34 @@
               const clip = tab.navigator?.clipboard || (typeof navigator !== "undefined" ? navigator.clipboard : null);
               if (clip?.writeText) {
                 await clip.writeText(text);
-                ftShowToast(doc, names.length + " kullan\u0131c\u0131 ad\u0131 panoya kopyaland\u0131.");
+                copyBtn.textContent = "✓ Kopyalandı";
+                setTimeout(() => { copyBtn.textContent = "Listeyi Kopyala"; }, 2400);
+                ftShowToast(doc, names.length + " kullanıcı adı panoya kopyalandı.");
                 return;
               }
             } catch (ignored) {}
-            ftShowToast(doc, "Pano eri\u015fimi engellendi; CSV \u0130ndir kullanabilirsin.");
+            ftShowToast(doc, "Pano erişimi engellendi; CSV İndir kullanabilirsin.");
           });
-          actions.append(copyBtn);
+          listActions.push(copyBtn);
         }
 
         const csvBtn = doc.createElement("button");
         csvBtn.type = "button";
         csvBtn.className = "ft-btn";
-        csvBtn.textContent = "CSV \u0130ndir";
+        csvBtn.textContent = "CSV İndir";
         csvBtn.addEventListener("click", () => {
           const pack = collectCurrentCsv(sel);
           if (!pack || !pack.rows.length) {
-            ftShowToast(doc, "D\u0131\u015fa aktar\u0131lacak sat\u0131r yok.");
+            ftShowToast(doc, "Dışa aktarılacak satır yok.");
             return;
           }
           ftDownloadText(tab, ftBuildCsv(pack.headers, pack.rows), state.username + "-" + pack.name + "-" + fileStamp() + ".csv", "text/csv;charset=utf-8");
         });
-        actions.append(csvBtn);
+        if (state.activeTab === "history") menuItems.push(csvBtn);
+        else if (listActions.length) listActions.push(csvBtn);
       }
 
-      actions.append(ftMakeThemeButton(doc));
+      actions.append(ftMakeMenu(doc, [...menuItems, ftMakeThemeButton(doc)]));
       top.append(titleGroup, actions);
       main.append(top);
 
@@ -8484,11 +10562,12 @@
       if (state.lastError && !state.scanning) {
         const errBox = doc.createElement("div");
         errBox.className = "ft-banner danger";
+        errBox.setAttribute("role", "alert");
         const body = doc.createElement("div");
         body.className = "ft-banner-body";
         const et = doc.createElement("div");
         et.className = "ft-banner-title";
-        et.textContent = "\u0130\u015flem tamamlanamad\u0131";
+        et.textContent = "İşlem tamamlanamadı";
         const ed = doc.createElement("div");
         ed.className = "ft-banner-desc";
         ed.textContent = state.lastError;
@@ -8501,7 +10580,9 @@
           state.lastError = null;
           render();
         });
-        errBox.append(body, closeErr);
+        errBox.append(body);
+        if (!state.resumeContext) errBox.append(ftButton(doc, "Tekrar dene", state.retryAction || (() => runScan())));
+        errBox.append(closeErr);
         main.append(errBox);
       }
 
@@ -8514,17 +10595,17 @@
         body.className = "ft-banner-body";
         const wt = doc.createElement("div");
         wt.className = "ft-banner-title";
-        wt.textContent = "B\u00fcy\u00fck hesap uyar\u0131s\u0131 (~" + info.totalExpected.toLocaleString("tr-TR") + " hesap)";
+        wt.textContent = "Büyük hesap uyarısı (~" + info.totalExpected.toLocaleString("tr-TR") + " hesap)";
         const wd = doc.createElement("div");
         wd.className = "ft-banner-desc";
-        wd.textContent = "Yakla\u015f\u0131k " + info.estPages + " sayfa istek at\u0131lacak (tahmini ~" + info.estMinutes + " dk). Instagram'a h\u0131z s\u0131n\u0131r\u0131na tak\u0131lmamak i\u00e7in yava\u015f ve s\u0131ral\u0131 \u00e7ekilir; istedi\u011fin an duraklatabilirsin.";
+        wd.textContent = "Yaklaşık " + info.estPages + " sayfa istek atılacak (tahmini ~" + info.estMinutes + " dk). Instagram'a hız sınırına takılmamak için yavaş ve sıralı çekilir; istediğin an duraklatabilirsin.";
         body.append(wt, wd);
         const btns = doc.createElement("div");
         btns.style.cssText = "display:flex;gap:8px";
         const yes = doc.createElement("button");
         yes.type = "button";
         yes.className = "ft-btn primary sm";
-        yes.textContent = "Evet, Ba\u015flat";
+        yes.textContent = "Evet, Başlat";
         yes.addEventListener("click", () => {
           state.resumeContext = {
             meta: info.meta,
@@ -8536,7 +10617,7 @@
         const no = doc.createElement("button");
         no.type = "button";
         no.className = "ft-btn sm";
-        no.textContent = "Vazge\u00e7";
+        no.textContent = "Vazgeç";
         no.addEventListener("click", () => {
           state.pendingLargeConfirm = null;
           render();
@@ -8559,9 +10640,12 @@
         const msg = doc.createElement("div");
         msg.className = "ft-banner-desc";
         msg.dataset.ftProgMsg = "1";
-        msg.textContent = state.scanProgress?.message || "Haz\u0131rlan\u0131yor...";
+        msg.textContent = state.scanProgress?.message || "Hazırlanıyor...";
         const bar = doc.createElement("div");
         bar.className = "ft-progress-bar";
+        bar.setAttribute("role", "progressbar");
+        bar.setAttribute("aria-label", state.scanTitle);
+        title.setAttribute("role", "status");
         const fill = doc.createElement("div");
         fill.className = "ft-progress-fill";
         fill.dataset.ftProgFill = "1";
@@ -8585,8 +10669,15 @@
         const cancelBtn = doc.createElement("button");
         cancelBtn.type = "button";
         cancelBtn.className = "ft-btn danger sm";
-        cancelBtn.textContent = "\u0130ptal";
-        cancelBtn.addEventListener("click", () => state.controller?.cancel());
+        cancelBtn.textContent = "İptal";
+        pauseBtn.disabled = !state.controller || state.saving;
+        cancelBtn.disabled = !!state.saving;
+        cancelBtn.addEventListener("click", () => {
+          if (state.controller) state.controller.cancel();
+          else state.preparingCancelled = true;
+          cancelBtn.disabled = pauseBtn.disabled = true;
+          cancelBtn.textContent = "İptal ediliyor…";
+        });
         ctrls.append(pauseBtn, cancelBtn);
         box.append(body, ctrls);
         main.append(box);
@@ -8598,18 +10689,18 @@
         body.className = "ft-banner-body";
         const title = doc.createElement("div");
         title.className = "ft-banner-title";
-        title.textContent = "Yar\u0131m kalan tarama bellekte haz\u0131r";
+        title.textContent = "Yarım kalan tarama bellekte hazır";
         const desc = doc.createElement("div");
         desc.className = "ft-banner-desc";
-        desc.textContent = "\u015eimdiye kadar " + state.resumeContext.followers.usersMap.size + " takip\u00e7i ve " +
-          state.resumeContext.following.usersMap.size + " takip edilen al\u0131nd\u0131. Kald\u0131\u011f\u0131 yerden devam edebilirsin.";
+        desc.textContent = "Şimdiye kadar " + state.resumeContext.followers.usersMap.size + " takipçi ve " +
+          state.resumeContext.following.usersMap.size + " takip edilen alındı. Kaldığı yerden devam edebilirsin.";
         body.append(title, desc);
         const btns = doc.createElement("div");
         btns.style.cssText = "display:flex;gap:8px";
         const cont = doc.createElement("button");
         cont.type = "button";
         cont.className = "ft-btn primary sm";
-        cont.textContent = "Kald\u0131\u011f\u0131 Yerden Devam Et";
+        cont.textContent = "Kaldığı Yerden Devam Et";
         cont.addEventListener("click", () => runScan(true, true));
         const drop = doc.createElement("button");
         drop.type = "button";
@@ -8629,9 +10720,9 @@
         const empty = doc.createElement("div");
         empty.className = "ft-empty";
         const h3 = doc.createElement("h3");
-        h3.textContent = "@" + state.username + " i\u00e7in hen\u00fcz kay\u0131t yok";
+        h3.textContent = "@" + state.username + " için henüz kayıt yok";
         const p = doc.createElement("p");
-        p.textContent = "\u0130lk tarama ba\u015flang\u0131\u00e7 kayd\u0131n\u0131 olu\u015fturur; hemen profilin takip edip onu etmeyenleri ve tam tersini g\u00f6r\u00fcrs\u00fcn. \u0130kinci taramadan itibaren her i\u015flemdeki t\u00fcm de\u011fi\u015fimler, yeni geri takip etmeyenler ve \u00e7ift y\u00f6nl\u00fc kopmalar otomatik hesaplan\u0131r.";
+        p.textContent = "İlk tarama başlangıç kaydını oluşturur; hemen profilin takip edip onu etmeyenleri ve tam tersini görürsün. İkinci taramadan itibaren her işlemdeki tüm değişimler, yeni geri takip etmeyenler ve çift yönlü kopmalar otomatik hesaplanır.";
         empty.append(h3, p);
         main.append(empty);
         return;
@@ -8639,23 +10730,25 @@
 
       const { targetSnap, baseSnap, diff, upToTarget } = sel;
 
-      /* Comparison selector bar */
+      /* Which record is shown, and what it is compared with */
       const comp = doc.createElement("div");
       comp.className = "ft-compare";
+      const recordText = snap => ftFormatDateTime(snap.at) + (snap.note ? " · " + snap.note.slice(0, 36) : "") +
+        FT_STATUS_TAG[ftSnapshotStatus(snap)].option;
       const lblA = doc.createElement("label");
-      lblA.textContent = "Baz Kay\u0131t:";
+      lblA.textContent = "Başlangıç";
       const selA = doc.createElement("select");
       selA.className = "ft-select";
+      selA.dataset.ftFocus = "base";
       const noneOpt = doc.createElement("option");
       noneOpt.value = "";
-      noneOpt.textContent = "Kar\u015f\u0131la\u015ft\u0131rma yok (Sadece hedef kay\u0131t)";
+      noneOpt.textContent = "Karşılaştırma yok";
       selA.append(noneOpt);
       for (const snap of [...state.snapshots].reverse()) {
         if (snap.at >= targetSnap.at) continue;
         const opt = doc.createElement("option");
         opt.value = snap.id;
-        const inc = snap.complete?.followers === false || snap.complete?.following === false ? " [Eksik]" : "";
-        opt.textContent = ftFormatDateTime(snap.at) + " (" + snap.followers.length + " / " + snap.following.length + ")" + inc;
+        opt.textContent = recordText(snap);
         selA.append(opt);
       }
       selA.value = baseSnap ? baseSnap.id : "";
@@ -8665,19 +10758,15 @@
         render();
       });
 
-      const arrow = doc.createElement("span");
-      arrow.className = "ft-arrow";
-      arrow.textContent = "\u2192";
-
       const lblB = doc.createElement("label");
-      lblB.textContent = "Hedef Kay\u0131t:";
+      lblB.textContent = "Bitiş";
       const selB = doc.createElement("select");
       selB.className = "ft-select";
+      selB.dataset.ftFocus = "target";
       for (const snap of [...state.snapshots].reverse()) {
         const opt = doc.createElement("option");
         opt.value = snap.id;
-        const inc = snap.complete?.followers === false || snap.complete?.following === false ? " [Eksik]" : "";
-        opt.textContent = ftFormatDateTime(snap.at) + " (" + snap.followers.length + " / " + snap.following.length + ")" + inc;
+        opt.textContent = recordText(snap);
         selB.append(opt);
       }
       selB.value = targetSnap.id;
@@ -8690,7 +10779,33 @@
         render();
       });
 
-      comp.append(lblA, selA, arrow, lblB, selB);
+      lblA.append(selA);
+      lblB.append(selB);
+      const describe = snap => ftElement(doc, "span", "ft-card-meta", snap.followers.length.toLocaleString("tr-TR") +
+        " takipçi · " + snap.following.length.toLocaleString("tr-TR") + " takip");
+      if (baseSnap) lblA.append(describe(baseSnap));
+      lblB.append(describe(targetSnap));
+      comp.className += " ft-range";
+      comp.append(lblA, icon(doc, "next"), lblB);
+      const older = state.snapshots.slice(0, sel.targetIdx).filter(snap => snap.at < targetSnap.at);
+      if (baseSnap) {
+        const hours = Math.floor((targetSnap.at - baseSnap.at) / 3600000);
+        const duration = [hours >= 24 && Math.floor(hours / 24) + " gün", hours % 24 && hours % 24 + " saat"];
+        comp.append(ftElement(doc, "span", "ft-card-meta", duration.filter(Boolean).join(" ") || "1 saatten kısa"));
+      }
+      if (older.length > 1) {
+        const quick = [["Önceki kayıt", older[older.length - 1]], ["İlk kayıt", older[0]]];
+        for (const days of [7, 30]) {
+          const snap = [...older].reverse().find(item => item.at <= targetSnap.at - days * 86400000);
+          if (snap) quick.push([days + " gün önce", snap]);
+        }
+        comp.append(ftMakeMenu(doc, quick.map(([label, snap]) => ftButton(doc, label + " · " + ftFormatShortDate(snap.at), () => {
+          state.baseSnapId = snap.id;
+          state.shownLimit = FT_PAGE_LIMIT;
+          render();
+          doc.querySelector('[data-ft-focus="base"]')?.focus();
+        })), "Hızlı seçim"));
+      }
 
       const latestId = state.snapshots[state.snapshots.length - 1].id;
       const latestPrev = ftFindPreviousComplete(state.snapshots, state.snapshots.length - 1);
@@ -8698,7 +10813,7 @@
         const resetBtn = doc.createElement("button");
         resetBtn.type = "button";
         resetBtn.className = "ft-btn sm";
-        resetBtn.textContent = "Son \u0130\u015fleme D\u00f6n";
+        resetBtn.textContent = "Son Kayda Dön";
         resetBtn.addEventListener("click", () => {
           state.targetSnapId = latestId;
           state.baseSnapId = latestPrev ? latestPrev.id : "";
@@ -8709,40 +10824,16 @@
       }
 
       if (state.snapshots.length > 1) {
-        const oldCount = state.snapshots.length - 1;
-        const quickPrune = doc.createElement("button");
-        quickPrune.type = "button";
-        quickPrune.className = "ft-btn danger sm";
-        quickPrune.style.marginLeft = "auto";
-        quickPrune.textContent = "Eski Kay\u0131tlar\u0131 Sil (" + oldCount + ")";
-        quickPrune.title = "Son kay\u0131t hari\u00e7 t\u00fcm eski kay\u0131tlar\u0131 siler";
-        quickPrune.addEventListener("click", async () => {
-          if (!tab.confirm("Son kay\u0131t hari\u00e7 " + oldCount + " eski kay\u0131t silinsin mi? (Yaln\u0131zca en g\u00fcncel kay\u0131t kal\u0131r.)")) return;
-          const res = await ftStore.pruneOldSnapshots(state.profile.id, { keepLast: 1 });
-          state.selectedSnapIds.clear();
-          await resolveTarget();
-          ftShowToast(doc, res.deletedCount + " eski kay\u0131t silindi.");
-          render();
-        });
-        comp.append(quickPrune);
-      } else {
-        const wipeOne = doc.createElement("button");
-        wipeOne.type = "button";
-        wipeOne.className = "ft-btn danger sm";
-        wipeOne.style.marginLeft = "auto";
-        wipeOne.textContent = "Kayd\u0131 Sil";
-        wipeOne.title = "Bu profildeki mevcut kayd\u0131 silip s\u0131f\u0131rdan ba\u015flamak i\u00e7in";
-        wipeOne.addEventListener("click", async () => {
-          if (!tab.confirm("@" + state.username + " profilindeki mevcut kay\u0131t silinsin mi?")) return;
-          await ftStore.pruneOldSnapshots(state.profile.id, { keepLast: 0 });
-          state.selectedSnapIds.clear();
-          await resolveTarget();
-          ftShowToast(doc, "Kay\u0131t silindi.");
-          render();
-        });
-        comp.append(wipeOne);
+        const dates = (baseSnap ? ftFormatShortDate(baseSnap.at) + " → " : "") + ftFormatShortDate(targetSnap.at);
+        const toggle = ftButton(doc, dates, () => {
+          state.rangeOpen = !state.rangeOpen;
+          toggle.setAttribute("aria-expanded", String(state.rangeOpen));
+        }, "ft-btn ft-range-toggle");
+        toggle.setAttribute("aria-label", "Kayıt karşılaştırma · " + dates);
+        toggle.setAttribute("aria-expanded", String(!!state.rangeOpen));
+        toggle.append(icon(doc, "chevron"));
+        main.append(toggle, comp);
       }
-      main.append(comp);
 
       /* Incomplete snapshot warning */
       const targetIncomplete = targetSnap.complete?.followers === false || targetSnap.complete?.following === false;
@@ -8754,205 +10845,97 @@
         body.className = "ft-banner-body";
         const wt = doc.createElement("div");
         wt.className = "ft-banner-title";
-        wt.textContent = "Eksik / K\u0131s\u0131tl\u0131 kay\u0131t uyar\u0131s\u0131";
+        wt.textContent = "Eksik / Kısıtlı kayıt uyarısı";
         const wd = doc.createElement("div");
         wd.className = "ft-banner-desc";
         const msgs = [
-          ...(targetIncomplete ? (targetSnap.warnings?.length ? targetSnap.warnings : ["Hedef kay\u0131t tam al\u0131namam\u0131\u015f."]) : []),
-          ...(baseIncomplete ? (baseSnap.warnings?.length ? baseSnap.warnings : ["Baz kay\u0131t tam al\u0131namam\u0131\u015f."]) : []),
+          ...(targetIncomplete ? (targetSnap.warnings?.length ? targetSnap.warnings : ["Gösterilen kayıt tam alınamamış."]) : []),
+          ...(baseIncomplete ? (baseSnap.warnings?.length ? baseSnap.warnings : ["Karşılaştırılan kayıt tam alınamamış."]) : []),
         ];
-        wd.textContent = msgs.join(" ") + " Eksik listelerde g\u00f6r\u00fcnen d\u00fc\u015f\u00fc\u015fler Instagram k\u0131s\u0131tlamas\u0131ndan kaynaklanabilir.";
+        wd.textContent = msgs.join(" ") + " Eksik listelerde görünen düşüşler Instagram kısıtlamasından kaynaklanabilir.";
         body.append(wt, wd);
         warn.append(body);
+        if (!state.scanning) warn.append(ftButton(doc, "Yeniden tara", () => runScan()));
         main.append(warn);
-      }
-
-      /* Smart highlight banners for diff mode */
-      if (diff.isBaseline) {
-        const baseBanner = doc.createElement("div");
-        baseBanner.className = "ft-banner info";
-        const body = doc.createElement("div");
-        body.className = "ft-banner-body";
-        const bt = doc.createElement("div");
-        bt.className = "ft-banner-title";
-        bt.textContent = state.snapshots.length === 1 ? "Ba\u015flang\u0131\u00e7 kayd\u0131 (Referans)" : "Tek kay\u0131t g\u00f6r\u00fcn\u00fcm\u00fc";
-        const bd = doc.createElement("div");
-        bd.className = "ft-banner-desc";
-        bd.textContent = state.snapshots.length === 1
-          ? "Bir sonraki taramadan itibaren t\u00fcm takip/takip\u00e7i de\u011fi\u015fimleri, yeni geri takip etmeyenler ve \u00e7ift y\u00f6nl\u00fc kopmalar bu kayda g\u00f6re hesaplanacak."
-          : "De\u011fi\u015fimleri g\u00f6rmek i\u00e7in yukar\u0131dan bir Baz Kay\u0131t se\u00e7.";
-        body.append(bt, bd);
-        baseBanner.append(body);
-        main.append(baseBanner);
       } else {
-        /* 1. New not-following-back banner (always shown so user immediately knows YES or NO!) */
-        const newO = diff.newNotFollowingBack;
-        const mToO = diff.byKey["M->O"].length;
-        const nToO = diff.byKey["N->O"].length;
-        const iToO = diff.byKey["I->O"].length;
-        const oBanner = doc.createElement("div");
-        oBanner.className = "ft-banner " + (mToO > 0 ? "danger" : newO.length > 0 ? "warn" : "good");
-        const oBody = doc.createElement("div");
-        oBody.className = "ft-banner-body";
-        const oTitle = doc.createElement("div");
-        oTitle.className = "ft-banner-title";
-        if (newO.length === 0) {
-          oTitle.textContent = "\u2713 Bu aralıkta 'Profilin takip edip onu etmeyen' listesine yeni giren kimse yok.";
-          oBody.append(oTitle);
-        } else {
-          oTitle.textContent = "Yeni geri takip etmeyen: " + newO.length + " ki\u015fi";
-          const oDesc = doc.createElement("div");
-          oDesc.className = "ft-banner-desc";
-          const parts = [];
-          if (mToO) parts.push(mToO + " ki\u015fi kar\u015f\u0131l\u0131kl\u0131yken takibi b\u0131rakt\u0131");
-          if (nToO) parts.push(nToO + " ki\u015fi yeni takip edildi ama geri takip etmiyor");
-          if (iToO) parts.push(iToO + " ki\u015fiyle rol de\u011fi\u015fti");
-          oDesc.textContent = parts.join(" \u2022 ");
-          const chips = doc.createElement("div");
-          chips.className = "ft-banner-chips";
-          const addJump = (label, filterKey, cls) => {
-            const c = doc.createElement("button");
-            c.type = "button";
-            c.className = "ft-chip " + cls;
-            c.textContent = label;
-            c.addEventListener("click", () => {
-              state.activeTab = "changes";
-              state.changeFilter = filterKey;
-              state.shownLimit = FT_PAGE_LIMIT;
-              render();
-            });
-            chips.append(c);
-          };
-          addJump("T\u00fcm yeni geri etmeyenler (" + newO.length + ")", "newO", mToO ? "danger" : "warn");
-          if (mToO) addJump("Takibi b\u0131rakt\u0131 M\u2192O (" + mToO + ")", "M->O", "danger");
-          if (nToO) addJump("Yeni takip N\u2192O (" + nToO + ")", "N->O", "warn");
-          oBody.append(oTitle, oDesc, chips);
-        }
-        oBanner.append(oBody);
-        main.append(oBanner);
-
-        /* 2. Mutual breaks (M->N) banner */
-        if (diff.mutualBreaks.length > 0) {
-          const mbBanner = doc.createElement("div");
-          mbBanner.className = "ft-banner critical";
+        const unsure = [[targetSnap, "Gösterilen"], [baseSnap, "Karşılaştırılan"]].filter(([snap]) => snap && ftSnapshotStatus(snap) === "unverified");
+        if (unsure.length) {
+          const warn = doc.createElement("div");
+          warn.className = "ft-banner warn";
           const body = doc.createElement("div");
           body.className = "ft-banner-body";
           const title = doc.createElement("div");
           title.className = "ft-banner-title";
-          title.textContent = "\u26a1 \u00c7ift y\u00f6nl\u00fc kopma: " + diff.mutualBreaks.length + " ki\u015fi (Kar\u015f\u0131l\u0131kl\u0131 \u2192 \u0130li\u015fki yok)";
+          title.textContent = unsure.map(([, name]) => name).join(" ve ") + " kayıt doğrulanamadı";
           const desc = doc.createElement("div");
           desc.className = "ft-banner-desc";
-          desc.textContent = "Hem takibi b\u0131rak\u0131p hem profilin onu takibini \u00e7\u0131karm\u0131\u015f (soft-block / engel) veya hesab\u0131n\u0131 dondurmu\u015f/silmi\u015f olabilir.";
+          desc.textContent = FT_UNVERIFIED_NOTE + (baseSnap ? " Aşağıdaki değişimlerin bir kısmı gerçek olmayabilir." : "");
           body.append(title, desc);
-          const btn = doc.createElement("button");
-          btn.type = "button";
-          btn.className = "ft-btn sm";
-          btn.textContent = "G\u00f6ster";
-          btn.addEventListener("click", () => {
-            state.activeTab = "changes";
-            state.changeFilter = "mutualBreaks";
-            state.shownLimit = FT_PAGE_LIMIT;
-            render();
-          });
-          mbBanner.append(body, btn);
-          main.append(mbBanner);
-        }
-
-        /* 3. Reappeared & username changes banner */
-        if (diff.reappeared.length > 0 || diff.usernameChanges.length > 0) {
-          const infoBanner = doc.createElement("div");
-          infoBanner.className = "ft-banner info";
-          const body = doc.createElement("div");
-          body.className = "ft-banner-body";
-          const bits = [];
-          if (diff.reappeared.length) bits.push("\u21bb Daha \u00f6nce kaybolup geri d\u00f6nen " + diff.reappeared.length + " hesap (dondurup a\u00e7m\u0131\u015f olabilir)");
-          if (diff.usernameChanges.length) bits.push("\u270e " + diff.usernameChanges.length + " kullan\u0131c\u0131 ad\u0131 de\u011fi\u015fikli\u011fi");
-          const title = doc.createElement("div");
-          title.className = "ft-banner-desc";
-          title.style.fontWeight = "600";
-          title.textContent = bits.join(" \u2022 ");
-          body.append(title);
-          const btns = doc.createElement("div");
-          btns.style.cssText = "display:flex;gap:6px";
-          if (diff.reappeared.length) {
-            const b = doc.createElement("button");
-            b.type = "button";
-            b.className = "ft-btn sm";
-            b.textContent = "Geri D\u00f6nenler";
-            b.addEventListener("click", () => {
-              state.activeTab = "changes";
-              state.changeFilter = "reappeared";
-              render();
-            });
-            btns.append(b);
-          }
-          if (diff.usernameChanges.length) {
-            const b = doc.createElement("button");
-            b.type = "button";
-            b.className = "ft-btn sm";
-            b.textContent = "Ad De\u011fi\u015ftirenler";
-            b.addEventListener("click", () => {
-              state.activeTab = "changes";
-              state.changeFilter = "usernames";
-              render();
-            });
-            btns.append(b);
-          }
-          infoBanner.append(body, btns);
-          main.append(infoBanner);
+          warn.append(body);
+          main.append(warn);
         }
       }
 
-      /* 5 KPI cards */
+      /* The lists, as cards */
       const kpis = doc.createElement("div");
       kpis.className = "ft-kpis";
+      const movement = (added, lost) => [added.length && added.length.toLocaleString("tr-TR") + " yeni",
+        lost.length && lost.length.toLocaleString("tr-TR") + " ayrıldı"].filter(Boolean).join(" · ") || "Değişmedi";
       const kpiDefs = [
         {
-          tab: "followers", label: "Takip\u00e7i", val: diff.counts.currFollowers, delta: diff.isBaseline ? null : diff.counts.deltaFollowers,
-          sub: diff.isBaseline ? "Profilde yazan: " + (targetSnap.reported?.followers ?? "-") : "+" + diff.followersGained.length + " / -" + diff.followersLost.length,
+          tab: "followers", label: "Takipçiler", val: diff.counts.currFollowers, delta: diff.isBaseline ? null : diff.counts.deltaFollowers,
+          sub: diff.isBaseline ? "Profilde yazan: " + (targetSnap.reported?.followers?.toLocaleString("tr-TR") ?? "-") : movement(diff.followersGained, diff.followersLost),
         },
         {
-          tab: "following", label: "Takip Edilen", val: diff.counts.currFollowing, delta: diff.isBaseline ? null : diff.counts.deltaFollowing,
-          sub: diff.isBaseline ? "Profilde yazan: " + (targetSnap.reported?.following ?? "-") : "+" + diff.followingGained.length + " / -" + diff.followingLost.length,
+          tab: "following", label: "Takip edilenler", val: diff.counts.currFollowing, delta: diff.isBaseline ? null : diff.counts.deltaFollowing,
+          sub: diff.isBaseline ? "Profilde yazan: " + (targetSnap.reported?.following?.toLocaleString("tr-TR") ?? "-") : movement(diff.followingGained, diff.followingLost),
         },
         {
-          tab: "notFollowingBack", label: "Geri Takip Etmeyen", val: diff.counts.currO, delta: diff.isBaseline ? null : diff.counts.deltaO,
-          sub: diff.isBaseline ? "Profil takip ediyor, o etmiyor" : "+" + diff.newNotFollowingBack.length + " yeni / -" + diff.leftNotFollowingBack.length + " \u00e7\u0131kt\u0131",
+          tab: "notFollowingBack", label: isOwnProfile() ? "Seni takip etmeyenler" : "Profili geri takip etmeyenler", val: diff.counts.currO, delta: diff.isBaseline ? null : diff.counts.deltaO,
+          sub: diff.isBaseline ? "Profil takip ediyor, o etmiyor" : movement(diff.newNotFollowingBack, diff.leftNotFollowingBack),
           invertColor: true,
         },
         {
-          tab: "notFollowedBack", label: "Profilin Etmedikleri", val: diff.counts.currI, delta: diff.isBaseline ? null : diff.counts.deltaI,
-          sub: diff.isBaseline ? "O takip ediyor, profil etmiyor" : "+" + diff.newNotFollowedBack.length + " yeni / -" + diff.leftNotFollowedBack.length + " \u00e7\u0131kt\u0131",
+          tab: "notFollowedBack", label: isOwnProfile() ? "Geri takip etmediklerin" : "Profilin geri takip etmedikleri", val: diff.counts.currI, delta: diff.isBaseline ? null : diff.counts.deltaI,
+          sub: diff.isBaseline ? "O takip ediyor, profil etmiyor" : movement(diff.newNotFollowedBack, diff.leftNotFollowedBack),
         },
         {
-          tab: "mutual", label: "Kar\u015f\u0131l\u0131kl\u0131", val: diff.counts.currMutual, delta: diff.isBaseline ? null : diff.counts.deltaMutual,
-          sub: diff.counts.currFollowing ? "%" + Math.round((diff.counts.currMutual / diff.counts.currFollowing) * 100) + " geri takip oran\u0131" : "Kar\u015f\u0131l\u0131kl\u0131 takiple\u015fenler",
+          tab: "mutual", label: "Karşılıklı", val: diff.counts.currMutual, delta: diff.isBaseline ? null : diff.counts.deltaMutual,
+          sub: diff.counts.currFollowing ? "%" + Math.round((diff.counts.currMutual / diff.counts.currFollowing) * 100) + " geri takip oranı" : "Karşılıklı takipleşenler",
         },
       ];
       for (const kd of kpiDefs) {
-        const card = doc.createElement("div");
+        const card = doc.createElement("button");
+        card.type = "button";
         card.className = "ft-kpi" + (state.activeTab === kd.tab ? " active" : "");
-        const lbl = doc.createElement("div");
+        card.setAttribute("aria-pressed", String(state.activeTab === kd.tab));
+        const lbl = doc.createElement("span");
         lbl.className = "ft-kpi-label";
         lbl.textContent = kd.label;
-        const val = doc.createElement("div");
+        const val = doc.createElement("span");
         val.className = "ft-kpi-val";
         val.textContent = kd.val.toLocaleString("tr-TR");
-        if (kd.delta !== null) {
+        if (kd.delta && !targetIncomplete && !baseIncomplete) {
           const d = doc.createElement("span");
           const goodDir = kd.invertColor ? kd.delta < 0 : kd.delta > 0;
           const badDir = kd.invertColor ? kd.delta > 0 : kd.delta < 0;
-          d.className = "ft-delta " + (goodDir ? "pos" : badDir ? "neg" : "zero");
+          d.className = "ft-delta " + (kd.tab === "following" ? "zero" : goodDir ? "pos" : badDir ? "neg" : "zero");
           d.textContent = ftFormatDelta(kd.delta);
           val.append(d);
         }
-        const sub = doc.createElement("div");
+        const sub = doc.createElement("span");
         sub.className = "ft-kpi-sub";
-        sub.textContent = kd.sub;
+        sub.textContent = targetIncomplete || baseIncomplete ? "Eksik kayıt" : kd.sub;
         if (diff.isBaseline && (kd.tab === "followers" || kd.tab === "following")) {
           sub.title = "Instagram'ın profilde gösterdiği sayı. Üstteki sayı ise listeden tek tek alınan hesaplardır; kapalı hesaplar yüzünden biraz farklı olabilir.";
         }
-        card.append(lbl, val, sub);
+        card.dataset.ftFocus = kd.tab;
+        card.title = kd.tab === "mutual" ? "Takip edilen " + diff.counts.currFollowing.toLocaleString("tr-TR") + " hesabın " +
+          diff.counts.currMutual.toLocaleString("tr-TR") + " tanesi profili geri takip ediyor."
+          : kd.tab === "notFollowingBack" ? "Profil takip ediyor, bu hesaplar etmiyor."
+          : kd.tab === "notFollowedBack" ? "Bu hesaplar takip ediyor, profil etmiyor." : "Listeyi aç";
+        if (state.activeTab === kd.tab) state.listTitle = kd.label;
+        card.append(lbl, val, sub, icon(doc, state.activeTab === kd.tab ? "done" : "next"));
         card.addEventListener("click", () => {
           state.activeTab = kd.tab;
           state.listFilter = "all";
@@ -8966,25 +10949,35 @@
       /* Main tabs */
       const tabsBar = doc.createElement("div");
       tabsBar.className = "ft-tabs";
+      tabsBar.setAttribute("role", "group");
+      tabsBar.setAttribute("aria-label", "Profil görünümleri");
       const totalChanges = diff.transitions.length + diff.usernameChanges.length;
+      const onList = state.activeTab !== "changes" && state.activeTab !== "history";
+      if (onList) state.lastList = state.activeTab;
       const tabDefs = [
-        { key: "changes", label: "De\u011fi\u015fimler", count: diff.isBaseline ? 0 : totalChanges },
-        { key: "notFollowingBack", label: "Geri Takip Etmeyen", count: diff.counts.currO },
-        { key: "notFollowedBack", label: "Profilin Etmedikleri", count: diff.counts.currI },
-        { key: "mutual", label: "Kar\u015f\u0131l\u0131kl\u0131", count: diff.counts.currMutual },
-        { key: "followers", label: "Takip\u00e7iler", count: diff.counts.currFollowers },
-        { key: "following", label: "Takip Edilenler", count: diff.counts.currFollowing },
-        { key: "history", label: "Kay\u0131t Ge\u00e7mi\u015fi", count: state.snapshots.length },
+        { key: "changes", label: "Değişimler", count: diff.isBaseline ? 0 : totalChanges, active: state.activeTab === "changes" },
+        { key: state.lastList, label: "Listeler", count: null, active: onList },
+        { key: "history", label: "Geçmiş", count: state.snapshots.length, active: state.activeTab === "history" },
       ];
       for (const td of tabDefs) {
         const btn = doc.createElement("button");
         btn.type = "button";
-        btn.className = "ft-tab" + (state.activeTab === td.key ? " active" : "");
+        btn.className = "ft-tab" + (td.active ? " active" : "");
+        btn.setAttribute("aria-pressed", String(td.active));
         btn.textContent = td.label;
-        const num = doc.createElement("span");
-        num.className = "ft-badge-num";
-        num.textContent = String(td.count);
-        btn.append(num);
+        btn.dataset.ftFocus = "tab-" + td.label;
+        btn.addEventListener("keydown", event => {
+          if (!["ArrowRight", "ArrowLeft"].includes(event.key)) return;
+          event.preventDefault();
+          const group = [...tabsBar.querySelectorAll("button")];
+          group[(group.indexOf(btn) + (event.key === "ArrowRight" ? 1 : -1) + group.length) % group.length].focus();
+        });
+        if (td.count !== null) {
+          const num = doc.createElement("span");
+          num.className = "ft-badge-num";
+          num.textContent = td.count.toLocaleString("tr-TR");
+          btn.append(num);
+        }
         btn.addEventListener("click", () => {
           state.activeTab = td.key;
           state.listFilter = "all";
@@ -9005,29 +10998,64 @@
       }
     };
 
-    const renderSearchToolbar = (parent, { showSort = false } = {}) => {
+    const renderSearchToolbar = (parent, ids, { duration = false, chips = null } = {}) => {
       const bar = doc.createElement("div");
       bar.className = "ft-toolbar";
+      const container = ftElement(doc, "div", "ft-tools");
+      const heading = ftElement(doc, "div", "ft-list-heading");
+      resultCount = ftElement(doc, "span", "ft-card-meta");
+      resultCount.setAttribute("role", "status");
+      const title = state.activeTab === "changes" ? state.changeTitle : state.listTitle;
+      heading.append(ftElement(doc, "h2", "", title), resultCount);
+      if (chips) heading.append(chips);
+      const density = ftButton(doc, state.compact ? "Standart görünüme geç" : "Kompakt görünüme geç", () => {
+        state.compact = !state.compact;
+        density.textContent = state.compact ? "Standart görünüme geç" : "Kompakt görünüme geç";
+        main.classList.toggle("ft-compact", state.compact);
+        ftSaveFilters(state);
+      });
+      main.classList.toggle("ft-compact", state.compact);
+      const [copy, csv] = listActions;
+      const actions = ftMakeMenu(doc, [copy, csv, density], "Liste işlemleri");
+      actions.addEventListener("toggle", () => {
+        if (!actions.open || !actions.isConnected) return;
+        const names = new Set(collectCurrentUsernames(getSelection()).filter(Boolean));
+        copy.textContent = "Listeyi Kopyala (" + names.size.toLocaleString("tr-TR") + ")";
+        copy.disabled = csv.disabled = !names.size;
+      });
+      heading.append(actions);
+      container.append(heading, bar);
       const search = doc.createElement("input");
       search.type = "search";
       search.className = "ft-input ft-search";
-      search.placeholder = "Kullan\u0131c\u0131 ad\u0131, ad veya eski ad ile ara...";
+      search.setAttribute("aria-label", "Listede ara");
+      search.placeholder = "Kullanıcı adı, ad veya eski ad ile ara...";
       search.value = state.search;
       search.addEventListener("input", () => {
         state.search = search.value;
         state.shownLimit = FT_PAGE_LIMIT;
         renderListContainer();
       });
-      bar.append(search);
+      const field = ftElement(doc, "div", "ft-search-field");
+      field.append(icon(doc, "search"), search);
+      bar.append(field);
+      const group = ftElement(doc, "div", "ft-traits");
+      group.setAttribute("role", "group");
+      group.setAttribute("aria-label", "Gösterilecek hesaplar");
+      appendFilterButtons(group, ids);
+      bar.append(group);
 
-      if (showSort) {
+      if (state.activeTab !== "changes") {
+        const counts = ids.some(id => typeof state.users[id]?.f === "number");
         const sort = doc.createElement("select");
         sort.className = "ft-select";
+        sort.setAttribute("aria-label", "Sıralama");
         const opts = [
-          ["newFirst", "S\u0131rala: Yeni girenler \u00fcstte"],
-          ["longest", "S\u0131rala: En uzun s\u00fcredir"],
-          ["newest", "S\u0131rala: En k\u0131sa s\u00fcredir"],
-          ["alpha", "S\u0131rala: Kullan\u0131c\u0131 ad\u0131 (A-Z)"],
+          ["newFirst", "Sırala: Yeni girenler üstte"],
+          ...(duration ? [["longest", "En uzun süredir"], ["newest", "En kısa süredir"]] : []),
+          ...(counts ? [["count", "Takipçi sayısı ↓"]] : []),
+          ["reverse", "Kullanıcı adı (Z-A)"],
+          ["alpha", "Sırala: Kullanıcı adı (A-Z)"],
         ];
         for (const [val, text] of opts) {
           const o = doc.createElement("option");
@@ -9035,16 +11063,109 @@
           o.textContent = text;
           sort.append(o);
         }
-        sort.value = state.sortBy;
+        sort.value = effectiveSort(duration, counts);
         sort.addEventListener("change", () => {
           state.sortBy = sort.value;
+          state.shownLimit = FT_PAGE_LIMIT;
+          ftSaveFilters(state);
           renderListContainer();
         });
         bar.append(sort);
       }
-      parent.append(bar);
+      parent.append(container);
     };
 
+    /* One choice per trait, with how many of the list's accounts have it. */
+    const appendFilterButtons = (bar, ids) => {
+      const users = ids.map(userDisplay);
+      const known = users.filter(u => u.f !== null).length;
+      const stale = users.filter(u => u.f !== null && ftNeedsFollowerCount(state.users[u.id])).length;
+      const countsKnown = !users.length || known > 0;
+      const coverage = known.toLocaleString("tr-TR") + " / " + users.length.toLocaleString("tr-TR") +
+        " hesabın takipçi sayısı biliniyor. " + (stale ? stale + " eski değer var. " : "") + "Sayılar 30 gün geçerli.";
+      const options = [ftElement(doc, "div", "ft-hint", "Mavi gruplar görünür. Gizlemek için tıkla. Yalnızca bir grubu görmek için Option/Alt + tıkla veya aşağıdan seç. Diğer filtreler uygulanmaya devam eder."),
+        ftElement(doc, "div", "ft-hint", coverage)];
+      const traits = [
+        ["verified", "Onaylı", users.filter(u => u.v).length, "verified"],
+        ["private", "Gizli", users.filter(u => u.p).length, "lock"],
+        ["large", "5 bin+", countsKnown ? users.filter(u => u.f !== null && u.f >= FT_LARGE_FOLLOWERS).length : null, "follows"],
+      ];
+      for (const [key, label, count, iconName] of traits) {
+        const button = doc.createElement("button");
+        button.type = "button";
+        button.setAttribute("data-ft-filter", key);
+        const caption = doc.createElement("span");
+        const badge = doc.createElement("span");
+        badge.className = "ft-badge-num";
+        badge.textContent = count === null ? "—" : count.toLocaleString("tr-TR");
+        if (key === "large" && known && (known < users.length || stale)) badge.textContent += "*";
+        button.append(icon(doc, iconName), caption, badge);
+        const only = ftButton(doc, "", () => toggle(true));
+        options.push(only);
+        const update = () => {
+          const mode = state.filters[key];
+          button.className = "ft-filter" + (mode === "only" ? " only" : "");
+          button.setAttribute("aria-pressed", String(mode !== "hide"));
+          caption.textContent = (mode === "only" ? "Yalnızca " : "") + label;
+          const name = caption.textContent + (key === "large" ? " takipçili" : "") + " hesaplar";
+          const info = name + " (" + (count === null ? "sayılar alınmadı" : badge.textContent) + ")";
+          only.textContent = (mode === "only" ? "Kaldır · Yalnızca " : "Yalnızca ") + label;
+          only.setAttribute("aria-pressed", String(mode === "only"));
+          button.setAttribute("aria-label", info + (key === "large" ? " · " + coverage : ""));
+          button.title = button.getAttribute("aria-label") + " · " + (mode === "only" ? "Tıkla: Yalnızca seçimini kaldır"
+            : (mode === "hide" ? "Göster" : "Gizle") + " · Option/Alt + tık: Yalnızca göster");
+        };
+        const toggle = exclusive => {
+          const mode = state.filters[key];
+          state.filters[key] = mode === "only" ? "show" : exclusive ? "only" : mode === "show" ? "hide" : "show";
+          update();
+          ftSaveFilters(state);
+          state.shownLimit = FT_PAGE_LIMIT;
+          renderListContainer();
+        };
+        update();
+        button.addEventListener("click", event => toggle(event.altKey));
+        bar.append(button);
+      }
+      const menu = ftMakeMenu(doc, options, "?");
+      menu.className += " ft-help";
+      menu.querySelector("summary").setAttribute("aria-label", "Filtre yardımı ve yalnızca göster seçenekleri");
+      bar.append(menu);
+    };
+
+    /* Above a list that isn't whole: how much of it is shown, and the way back to all of it. */
+    const appendShownCount = (mount, shown, total) => {
+      const changes = state.activeTab === "changes";
+      const byList = changes ? state.changeFilter !== "all" : state.listFilter !== "all";
+      const hasFilters = filtering() || byList;
+      const searching = !!state.search.trim();
+      const count = shown.toLocaleString("tr-TR") + (shown !== total ? " / " + total.toLocaleString("tr-TR") : "");
+      resultCount.textContent = count + (changes ? " olay" : " hesap");
+      if (!hasFilters && !searching) return;
+      const line = ftElement(doc, "div", "ft-shown");
+      line.append(ftElement(doc, "span", "ft-sr", resultCount.textContent + " gösteriliyor"));
+      const reset = all => {
+        state.filters = { verified: "show", private: "show", large: "show" };
+        state.listFilter = state.changeFilter = "all";
+        if (all) state.search = "";
+        ftSaveFilters(state);
+        state.shownLimit = FT_PAGE_LIMIT;
+        render();
+        doc.querySelector('[data-ft-filter="verified"]')?.focus();
+      };
+      if (hasFilters) line.append(ftButton(doc, "Filtreleri Temizle", () => reset(false)));
+      if (searching) line.append(ftButton(doc, "Aramayı temizle", () => {
+        const search = doc.querySelector(".ft-search");
+        state.search = search.value = "";
+        state.shownLimit = FT_PAGE_LIMIT;
+        renderListContainer();
+        search.focus();
+      }));
+      if (searching && hasFilters) line.append(ftButton(doc, "Tümünü sıfırla", () => reset(true)));
+      mount.append(line);
+    };
+
+    let resultCount = null;
     let listMount = null;
     let listRenderer = null;
     const renderListContainer = () => {
@@ -9054,57 +11175,32 @@
       }
     };
 
-    const appendHideChips = (chips, sampleIds) => {
-      const sep = doc.createElement("span");
-      sep.className = "ft-chip-sep";
-      chips.append(sep);
-      let vCount = 0;
-      let pCount = 0;
-      let lCount = 0;
-      for (const id of sampleIds) {
-        const u = userDisplay(id);
-        if (u.v) vCount++;
-        if (u.p) pCount++;
-        if (u.f !== null && u.f >= FT_LARGE_FOLLOWERS) lCount++;
-      }
-      const hideV = doc.createElement("button");
-      hideV.type = "button";
-      hideV.className = "ft-chip hide-toggle" + (state.hideVerified ? " active" : "");
-      hideV.textContent = (state.hideVerified ? "\u2713 " : "") + "Onayl\u0131lar\u0131 gizle" + (vCount ? " (" + vCount + ")" : "");
-      hideV.addEventListener("click", () => {
-        state.hideVerified = !state.hideVerified;
-        if (state.hideVerified && state.listFilter === "verified") state.listFilter = "all";
-        state.shownLimit = FT_PAGE_LIMIT;
-        render();
+    const appendPages = (mount, list, items, appendRow) => {
+      let cursor = 0;
+      const more = doc.createElement("button");
+      more.type = "button";
+      more.className = "ft-btn ft-more";
+      const fill = () => {
+        while (cursor < Math.min(items.length, state.shownLimit)) appendRow(items[cursor++]);
+        const left = items.length - cursor;
+        more.textContent = "Daha fazla göster (" + Math.min(FT_PAGE_LIMIT, left) + " / " + left + " kaldı)";
+        if (!left) more.remove();
+      };
+      more.addEventListener("click", () => {
+        const last = list.lastElementChild;
+        state.shownLimit += FT_PAGE_LIMIT;
+        fill();
+        last?.nextElementSibling?.querySelector("a")?.focus();
       });
-      const hideP = doc.createElement("button");
-      hideP.type = "button";
-      hideP.className = "ft-chip hide-toggle" + (state.hidePrivate ? " active" : "");
-      hideP.textContent = (state.hidePrivate ? "\u2713 " : "") + "Gizlileri gizle" + (pCount ? " (" + pCount + ")" : "");
-      hideP.addEventListener("click", () => {
-        state.hidePrivate = !state.hidePrivate;
-        if (state.hidePrivate && state.listFilter === "private") state.listFilter = "all";
-        state.shownLimit = FT_PAGE_LIMIT;
-        render();
-      });
-      const hideL = doc.createElement("button");
-      hideL.type = "button";
-      hideL.className = "ft-chip hide-toggle" + (state.hideLarge ? " active" : "");
-      hideL.textContent = (state.hideLarge ? "\u2713 " : "") + "5 bin+ takip\u00e7ilileri gizle" + (lCount ? " (" + lCount + ")" : "");
-      hideL.title = "Takip\u00e7i say\u0131s\u0131 5.000 ve \u00fczeri olan hesaplar\u0131 gizler";
-      hideL.addEventListener("click", () => {
-        state.hideLarge = !state.hideLarge;
-        state.shownLimit = FT_PAGE_LIMIT;
-        render();
-      });
-      chips.append(hideV, hideP, hideL);
+      mount.append(list, more);
+      fill();
     };
 
-    /* With "hide large accounts" on: how many accounts can't be judged yet, and a button that
-       looks them up. They stay in the list until their count is known. */
-    const appendCountBanner = (parent, sel) => {
-      if (!state.hideLarge || state.scanning) return;
-      const total = idsWithoutCount(sel).length;
+    /* With the filter for large accounts on: how many accounts can't be judged yet, and a button
+       that looks them up. */
+    const appendCountBanner = (parent, sel, count) => {
+      if (state.filters.large === "show" || state.scanning) return;
+      const total = count ?? idsWithoutCount(sel).length;
       if (!total) return;
       const box = doc.createElement("div");
       box.className = "ft-banner info";
@@ -9112,16 +11208,16 @@
       body.className = "ft-banner-body";
       const title = doc.createElement("div");
       title.className = "ft-banner-title";
-      title.textContent = total.toLocaleString("tr-TR") + " hesab\u0131n takip\u00e7i say\u0131s\u0131 bilinmiyor veya eski";
+      title.textContent = total.toLocaleString("tr-TR") + " hesabın takipçi sayısı bilinmiyor veya eski";
       const desc = doc.createElement("div");
       desc.className = "ft-banner-desc";
-      desc.textContent = "Say\u0131s\u0131 bilinmeyen hesaplar gizlenmez. Instagram say\u0131lar\u0131 tek tek verdi\u011fi i\u00e7in almak yakla\u015f\u0131k " +
-        ftEstimateCountMinutes(total, state.speed) + " dk s\u00fcrer; istedi\u011fin an durdurabilirsin, al\u0131nan say\u0131lar 30 g\u00fcn saklan\u0131r.";
+      desc.textContent = (state.filters.large === "hide" ? "Sayısı bilinmeyen hesaplar gizlenmez." : "Sayısı bilinmeyen hesaplar bu listede görünmez.") + " Instagram sayıları tek tek verdiği için almak yaklaşık " +
+        ftEstimateCountMinutes(total) + " dk sürer; istediğin an durdurabilirsin, alınan sayılar 30 gün saklanır.";
       body.append(title, desc);
       const start = doc.createElement("button");
       start.type = "button";
       start.className = "ft-btn primary sm";
-      start.textContent = "Takip\u00e7i Say\u0131lar\u0131n\u0131 Al";
+      start.textContent = "Takipçi Sayılarını Al";
       start.addEventListener("click", runFollowerCounts);
       box.append(body, start);
       parent.append(box);
@@ -9133,12 +11229,12 @@
       const unknown = uncheckedLost(sel).length;
       if (state.scanning || (!closed && !unknown)) return;
       const box = doc.createElement("div");
-      box.className = "ft-banner " + (closed ? "critical" : "info");
+      box.className = "ft-banner slim " + (closed ? "critical" : "info");
       const body = doc.createElement("div");
       body.className = "ft-banner-body";
       const title = doc.createElement("div");
       title.className = "ft-banner-title";
-      title.textContent = closed ? closed + " hesap kapanmış (dondurulmuş veya silinmiş)" : "Listeden çıkan hesapların durumu";
+      title.textContent = closed ? closed + " hesaba erişilemiyor" : "Listeden çıkan hesapların durumu";
       const desc = doc.createElement("div");
       desc.className = "ft-banner-desc";
       desc.textContent = unknown ? unknown + " hesabın takibi mi bıraktığı yoksa kapandığı mı henüz kontrol edilmedi." : "Instagram bu hesapları artık göstermiyor. Seni engelleyen bir hesap da böyle görünebilir.";
@@ -9165,110 +11261,151 @@
       parent.append(box);
     };
 
+    /* What matters most between the two records, in one sentence. */
+    const appendChangeSummary = (parent, diff) => {
+      const added = diff.newNotFollowingBack.length;
+      const left = diff.byKey["M->O"].length;
+      const unanswered = diff.byKey["N->O"].length;
+      const swapped = diff.byKey["I->O"].length;
+      const ended = diff.mutualBreaks.length;
+      const box = doc.createElement("div");
+      box.className = "ft-banner slim " + (left || ended ? "danger" : added ? "warn" : "good");
+      const body = doc.createElement("div");
+      body.className = "ft-banner-body";
+      const title = doc.createElement("div");
+      title.className = "ft-banner-title";
+      title.textContent = added ? "Yeni geri takip etmeyen: " + added + " kişi" : ended ? "Karşılıklı takip bitti: " + ended + " kişi" : "✓ Yeni geri takip etmeyen yok";
+      body.append(title);
+      const parts = [];
+      if (left) parts.push(left + " kişi karşılıklıyken takibi bıraktı");
+      if (unanswered) parts.push(unanswered + " kişi yeni takip edildi ama geri takip etmiyor");
+      if (swapped) parts.push(swapped + " takipçi, profil onu takip edince bıraktı");
+      if (added && ended) parts.push(ended + " kişiyle karşılıklı takip bitti");
+      if (parts.length) {
+        const desc = doc.createElement("div");
+        desc.className = "ft-banner-desc";
+        desc.textContent = parts.join(" • ");
+        body.append(desc);
+      }
+      box.append(body);
+      parent.append(box);
+    };
+
     const renderChangesTab = (parent, sel) => {
       const { diff } = sel;
       if (diff.isBaseline) {
         const empty = doc.createElement("div");
         empty.className = "ft-empty";
-        empty.textContent = "De\u011fi\u015fim g\u00f6rmek i\u00e7in en az iki kay\u0131t gerekir. Yeni bir tarama yapt\u0131\u011f\u0131nda t\u00fcm farklar burada listelenecek.";
+        empty.textContent = state.snapshots.length === 1
+          ? "Bu ilk kayıt. Yeni bir tarama yaptığında aradaki tüm farklar burada listelenecek."
+          : "Değişimleri görmek için yukarıdan karşılaştırılacak bir kayıt seç.";
         parent.append(empty);
         return;
       }
 
+      appendChangeSummary(parent, diff);
+
       const chips = doc.createElement("div");
       chips.className = "ft-chips";
       const chipDefs = [
-        ["all", "T\u00fcm\u00fc", diff.transitions.length, ""],
-        ["mutualBreaks", "\u00c7ift y\u00f6nl\u00fc kopma (M\u2192N)", diff.mutualBreaks.length, "critical"],
-        ["closed", "Hesab\u0131 kapananlar", closedLost(diff).length, "critical"],
-        ["newO", "Yeni geri etmeyen", diff.newNotFollowingBack.length, "danger"],
-        ["M->O", "Takibi b\u0131rakt\u0131 (M\u2192O)", diff.byKey["M->O"].length, "danger"],
-        ["N->O", "Yeni takip / geri yok (N\u2192O)", diff.byKey["N->O"].length, "warn"],
-        ["M->I", "Profil takibi d\u00fc\u015ft\u00fc (M\u2192I)", diff.byKey["M->I"].length, ""],
-        ["followersLost", "Giden takip\u00e7iler", diff.followersLost.length, "danger"],
-        ["followersGained", "Yeni takip\u00e7iler", diff.followersGained.length, "good"],
-        ["followingLost", "D\u00fc\u015fen takipler", diff.followingLost.length, ""],
+        ["all", "Tümü", diff.transitions.length + diff.usernameChanges.length, ""],
+        ["mutualBreaks", "Karşılıklı takip bitti", diff.mutualBreaks.length, "critical"],
+        ["closed", "Erişilemeyen hesaplar", closedLost(diff).length, "critical"],
+        ["newO", "Yeni geri takip etmeyen", diff.newNotFollowingBack.length, "danger"],
+        ["M->O", "Takibi bıraktı", diff.byKey["M->O"].length, "danger"],
+        ["N->O", "Yeni takip, geri takip yok", diff.byKey["N->O"].length, "warn"],
+        ["M->I", "Profilin takibi bitti", diff.byKey["M->I"].length, ""],
+        ["followersLost", "Giden takipçiler", diff.followersLost.length, "danger"],
+        ["followersGained", "Yeni takipçiler", diff.followersGained.length, "good"],
+        ["followingLost", "Biten takipler", diff.followingLost.length, ""],
         ["followingGained", "Yeni takip edilenler", diff.followingGained.length, "good"],
-        ["becameMutual", "Kar\u015f\u0131l\u0131kl\u0131 oldu", diff.byKey["O->M"].length + diff.byKey["I->M"].length + diff.byKey["N->M"].length, "good"],
-        ["reappeared", "Geri d\u00f6nenler", diff.reappeared.length, ""],
-        ["usernames", "Ad de\u011fi\u015ftirenler", diff.usernameChanges.length, ""],
+        ["becameMutual", "Karşılıklı oldu", diff.byKey["O->M"].length + diff.byKey["I->M"].length + diff.byKey["N->M"].length, "good"],
+        ["reappeared", "Geri dönenler", diff.reappeared.length, ""],
+        ["usernames", "Ad değiştirenler", diff.usernameChanges.length, ""],
       ];
+      const categories = new Map();
+      const dense = chipDefs.filter(item => item[2]).length > 5;
       for (const [key, label, count, cls] of chipDefs) {
         if (key !== "all" && count === 0 && state.changeFilter !== key) continue;
         const chip = doc.createElement("button");
         chip.type = "button";
         chip.className = "ft-chip " + cls + (state.changeFilter === key ? " active" : "");
-        chip.textContent = label + " (" + count + ")";
+        if (state.changeFilter === key) state.changeTitle = key === "all" ? "Değişimler" : label;
+        chip.dataset.ftFocus = "change-" + key;
+        chip.setAttribute("aria-pressed", String(state.changeFilter === key));
+        chip.textContent = label + " (" + count.toLocaleString("tr-TR") + ")";
         chip.addEventListener("click", () => {
           state.changeFilter = key;
           state.shownLimit = FT_PAGE_LIMIT;
           render();
         });
-        chips.append(chip);
+        if (!dense || key === "all" || key === state.changeFilter) chips.append(chip);
+        else {
+          const group = key.startsWith("followers") ? "Takipçiler" : key.startsWith("following") ? "Takip edilenler"
+            : ["usernames", "reappeared", "closed"].includes(key) ? "Hesaplar" : "İlişkiler";
+          if (!categories.has(group)) categories.set(group, []);
+          categories.get(group).push(chip);
+        }
       }
-      appendHideChips(chips, diff.transitions.map(tr => tr.id));
+      for (const [label, buttons] of categories) chips.append(ftMakeMenu(doc, buttons, label));
       parent.append(chips);
       appendStatusBanner(parent, sel);
-      appendCountBanner(parent, sel);
-      renderSearchToolbar(parent, { showSort: false });
+      renderSearchToolbar(parent, [...new Set([...diff.transitions, ...diff.usernameChanges].map(item => item.id))]);
 
       listMount = doc.createElement("div");
       parent.append(listMount);
       listRenderer = mount => {
-        if (state.changeFilter === "usernames") {
-          const items = diff.usernameChanges.filter(c => passesHideFilters(c.id) && matchesSearch(c.id, c.from + " " + c.to));
-          if (!items.length) {
-            const empty = doc.createElement("div");
-            empty.className = "ft-empty";
-            empty.textContent = "Bu aralıkta kullan\u0131c\u0131 ad\u0131 de\u011fi\u015fikli\u011fi yok.";
-            mount.append(empty);
-            return;
-          }
-          const list = doc.createElement("div");
-          list.className = "ft-list";
-          for (const ch of items.slice(0, state.shownLimit)) {
-            list.append(buildUserRow({
-              id: ch.id,
-              badges: [{ tone: "info", text: "@" + ch.from + " \u2192 @" + ch.to }],
-              subtitle: "Kullan\u0131c\u0131 ad\u0131 de\u011fi\u015fti (ayn\u0131 hesap ID: " + ch.id + ")",
-            }));
-          }
-          mount.append(list);
-          return;
-        }
-
-        const items = getFilteredTransitions(diff);
-        const unameItems = state.changeFilter === "all"
-          ? diff.usernameChanges.filter(c => passesHideFilters(c.id) && matchesSearch(c.id, c.from + " " + c.to))
-          : [];
-        if (!items.length && !unameItems.length) {
+        appendCountBanner(mount, sel);
+        const items = changeEvents(diff);
+        const total = state.changeFilter === "usernames" ? diff.usernameChanges.length
+          : changePool(diff).length + (state.changeFilter === "all" ? diff.usernameChanges.length : 0);
+        appendShownCount(mount, items.length, total);
+        if (!items.length) {
           const empty = doc.createElement("div");
           empty.className = "ft-empty";
           empty.textContent = (diff.transitions.length || diff.usernameChanges.length)
-            ? "Arama veya filtreyle e\u015fle\u015fen de\u011fi\u015fim yok."
-            : "Bu iki kay\u0131t aras\u0131nda hi\u00e7 takip veya takip\u00e7i de\u011fi\u015fimi olmam\u0131\u015f.";
+            ? "Arama veya filtreyle eşleşen değişim yok."
+            : "Bu iki kayıt arasında değişiklik yok.";
+          if (state.snapshots.length > 1 && !total) empty.append(ftButton(doc, "Farklı kayıt seç", () => {
+            if (!state.rangeOpen) doc.querySelector(".ft-range-toggle")?.click();
+            const target = doc.querySelector('[data-ft-focus="target"]');
+            target?.focus();
+          }));
           mount.append(empty);
           return;
         }
 
-        const sliced = items.slice(0, state.shownLimit);
         const list = doc.createElement("div");
         list.className = "ft-list";
+        const shownOfKey = new Map();
+        for (const { key = "rename" } of items) shownOfKey.set(key, (shownOfKey.get(key) || 0) + 1);
         let lastKey = null;
-        for (const tr of sliced) {
+        appendPages(mount, list, items, tr => {
+          if (tr.rename) {
+            if (state.changeFilter === "all" && lastKey !== "rename") {
+              lastKey = "rename";
+              const heading = doc.createElement("div");
+              heading.className = "ft-group-title";
+              heading.textContent = "Kullanıcı adı değiştirenler (" + shownOfKey.get("rename") + ")";
+              list.append(heading);
+            }
+            list.append(buildUserRow({ id: tr.id, badges: [{ tone: "info", text: "@" + tr.from + " → @" + tr.to }],
+              subtitle: "Kullanıcı adı değişti (aynı hesap ID: " + tr.id + ")" }));
+            return;
+          }
           if (state.changeFilter === "all" && tr.key !== lastKey) {
             lastKey = tr.key;
             const gh = doc.createElement("div");
             gh.className = "ft-group-title";
-            gh.textContent = tr.meta.label + " (" + diff.byKey[tr.key].length + ")";
+            gh.textContent = tr.meta.label + " (" + shownOfKey.get(tr.key) + ")";
             list.append(gh);
           }
           const badges = [{ tone: tr.meta.tone, text: tr.meta.shortLabel, title: tr.meta.detail }];
           if (tr.reappeared) {
             badges.push({
               tone: "info",
-              text: "Geri d\u00f6nd\u00fc",
-              title: ftFormatShortDate(tr.reappeared.lostAt) + " tarihinde kaybolmu\u015ftu (dondurup a\u00e7m\u0131\u015f olabilir)",
+              text: "Geri döndü",
+              title: ftFormatShortDate(tr.reappeared.lostAt) + " tarihinde kaybolmuştu (dondurup açmış olabilir)",
             });
           }
           list.append(buildUserRow({
@@ -9277,33 +11414,7 @@
             subtitle: tr.meta.detail,
             canCheck: !!tr.meta.canCheckAccount,
           }));
-        }
-        if (unameItems.length && items.length <= state.shownLimit) {
-          const gh = doc.createElement("div");
-          gh.className = "ft-group-title";
-          gh.textContent = "Kullan\u0131c\u0131 ad\u0131 de\u011fi\u015ftirenler (" + unameItems.length + ")";
-          list.append(gh);
-          for (const ch of unameItems) {
-            list.append(buildUserRow({
-              id: ch.id,
-              badges: [{ tone: "info", text: "@" + ch.from + " \u2192 @" + ch.to }],
-              subtitle: "Kullan\u0131c\u0131 ad\u0131 de\u011fi\u015fti (ayn\u0131 hesap ID: " + ch.id + ")",
-            }));
-          }
-        }
-        mount.append(list);
-
-        if (items.length > state.shownLimit) {
-          const more = doc.createElement("button");
-          more.type = "button";
-          more.className = "ft-btn ft-more";
-          more.textContent = "Daha fazla g\u00f6ster (" + Math.min(FT_PAGE_LIMIT, items.length - state.shownLimit) + " / " + (items.length - state.shownLimit) + " kald\u0131)";
-          more.addEventListener("click", () => {
-            state.shownLimit += FT_PAGE_LIMIT;
-            renderListContainer();
-          });
-          mount.append(more);
-        }
+        });
       };
       renderListContainer();
     };
@@ -9314,27 +11425,27 @@
 
       const chips = doc.createElement("div");
       chips.className = "ft-chips";
-      const defs = [["all", "T\u00fcm\u00fc", ""]];
+      const defs = [["all", "Tümü", ""]];
       if (!diff.isBaseline) {
         defs.push(["new", "Bu aralıkta yeni", tabKey === "notFollowingBack" ? "danger" : "good"]);
         if (tabKey === "notFollowingBack") {
-          if (diff.byKey["M->O"].length) defs.push(["M->O", "Takibi b\u0131rakt\u0131 (" + diff.byKey["M->O"].length + ")", "danger"]);
+          if (diff.byKey["M->O"].length) defs.push(["M->O", "Takibi bıraktı (" + diff.byKey["M->O"].length + ")", "danger"]);
           if (diff.byKey["N->O"].length) defs.push(["N->O", "Yeni takip edildi (" + diff.byKey["N->O"].length + ")", "warn"]);
         } else if (tabKey === "notFollowedBack") {
-          if (diff.byKey["M->I"].length) defs.push(["M->I", "Profil takibi d\u00fc\u015ft\u00fc (" + diff.byKey["M->I"].length + ")", ""]);
-          if (diff.byKey["N->I"].length) defs.push(["N->I", "Yeni takip\u00e7i (" + diff.byKey["N->I"].length + ")", "good"]);
+          if (diff.byKey["M->I"].length) defs.push(["M->I", "Profilin takibi bitti (" + diff.byKey["M->I"].length + ")", ""]);
+          if (diff.byKey["N->I"].length) defs.push(["N->I", "Yeni takipçi (" + diff.byKey["N->I"].length + ")", "good"]);
         }
       }
-      defs.push(["private", "Gizli hesaplar", ""], ["verified", "Onayl\u0131 hesaplar", ""]);
+      if (!defs.some(([key]) => key === state.listFilter)) state.listFilter = "all";
       for (const [key, label, cls] of defs) {
         const chip = doc.createElement("button");
         chip.type = "button";
         chip.className = "ft-chip " + cls + (state.listFilter === key ? " active" : "");
         chip.textContent = label;
+        chip.dataset.ftFocus = "list-" + key;
+        chip.setAttribute("aria-pressed", String(state.listFilter === key));
         chip.addEventListener("click", () => {
           state.listFilter = key;
-          if (key === "verified") state.hideVerified = false;
-          if (key === "private") state.hidePrivate = false;
           state.shownLimit = FT_PAGE_LIMIT;
           render();
         });
@@ -9345,65 +11456,62 @@
         : tabKey === "mutual" ? diff.curr.mutual
         : tabKey === "followers" ? diff.curr.followers
         : diff.curr.following;
-      appendHideChips(chips, tabIds);
-      parent.append(chips);
-      appendCountBanner(parent, sel);
-      renderSearchToolbar(parent, { showSort: tabKey === "notFollowingBack" || tabKey === "notFollowedBack" || tabKey === "mutual" });
+      renderSearchToolbar(parent, tabIds, {
+        duration: ["notFollowingBack", "notFollowedBack", "mutual"].includes(tabKey),
+        chips: defs.length > 1 ? chips : null,
+      });
 
       listMount = doc.createElement("div");
       parent.append(listMount);
       listRenderer = mount => {
-        const items = getFilteredStateList(diff, upToTarget);
+        const needsCounts = state.filters.large !== "show" && !state.scanning;
+        const candidates = needsCounts ? getFilteredStateList(diff, upToTarget, true) : null;
+        if (candidates) appendCountBanner(mount, sel, candidates.filter(({ id }) => ftNeedsFollowerCount(state.users[id])).length);
+        const items = candidates ? sortList(candidates.filter(item => passesFilters(item.id)), tabKey, tabIds)
+          : getFilteredStateList(diff, upToTarget);
+        appendShownCount(mount, items.length, tabIds.length);
         if (!items.length) {
           const empty = doc.createElement("div");
           empty.className = "ft-empty";
-          empty.textContent = "Bu g\u00f6r\u00fcn\u00fcmde listelenecek hesap yok.";
+          empty.textContent = state.search.trim() ? "Aramanla eşleşen hesap yok."
+            : state.filters.large === "only" && candidates?.some(item => item.user.f === null)
+              ? "5 bin+ için eşleşme yok. Bilinmeyen takipçi sayılarını yukarıdan alabilirsin."
+              : state.listFilter !== "all" || filtering() ? "Seçili filtrelerle eşleşen hesap yok." : "Bu listede hesap yok.";
           mount.append(empty);
           return;
         }
         const list = doc.createElement("div");
         list.className = "ft-list";
-        for (const item of items.slice(0, state.shownLimit)) {
+        appendPages(mount, list, items, item => {
           const badges = [];
           if (item.isNewInTab && item.transition) {
-            badges.push({ tone: item.transition.meta.tone, text: "YEN\u0130 \u00b7 " + item.transition.meta.label });
+            badges.push({ tone: item.transition.meta.tone, text: "YENİ · " + item.transition.meta.label });
           } else if (tabKey === "followers") {
             const isMut = diff.curr.followingSet.has(item.id);
-            badges.push({ tone: isMut ? "good" : "info", text: isMut ? "Kar\u015f\u0131l\u0131kl\u0131" : "Profil takip etmiyor" });
+            badges.push({ tone: isMut ? "good" : "info", text: isMut ? "Karşılıklı" : "Profil takip etmiyor" });
           } else if (tabKey === "following") {
             const isMut = diff.curr.followersSet.has(item.id);
-            badges.push({ tone: isMut ? "good" : "danger", text: isMut ? "Kar\u015f\u0131l\u0131kl\u0131" : "Geri takip etmiyor" });
+            badges.push({ tone: isMut ? "good" : "danger", text: isMut ? "Karşılıklı" : "Geri takip etmiyor" });
           }
           let subtitle = "";
           if (item.streak) {
             const since = item.streak.sinceFirst
-              ? "\u0130lk kay\u0131ttan beri (" + item.streak.scans + " tarama)"
-              : item.streak.scans + " taramad\u0131r \u00b7 " + ftFormatShortDate(item.streak.sinceAt) + " tarihinden beri";
+              ? "İlk kayıttan beri (" + item.streak.scans + " tarama)"
+              : item.streak.scans + " taramadır · " + ftFormatShortDate(item.streak.sinceAt) + " tarihinden beri";
             const via = item.streak.enteredFrom === "M" && tabKey === "notFollowingBack"
-              ? " (kar\u015f\u0131l\u0131kl\u0131yken takibi b\u0131rakt\u0131)"
+              ? " (karşılıklıyken takibi bıraktı)"
               : item.streak.enteredFrom === "N" && tabKey === "notFollowingBack"
                 ? " (yeni takip edildi)"
                 : "";
             subtitle = since + via;
           }
           list.append(buildUserRow({ id: item.id, badges, subtitle }));
-        }
-        mount.append(list);
-
-        if (items.length > state.shownLimit) {
-          const more = doc.createElement("button");
-          more.type = "button";
-          more.className = "ft-btn ft-more";
-          more.textContent = "Daha fazla g\u00f6ster (" + Math.min(FT_PAGE_LIMIT, items.length - state.shownLimit) + " / " + (items.length - state.shownLimit) + " kald\u0131)";
-          more.addEventListener("click", () => {
-            state.shownLimit += FT_PAGE_LIMIT;
-            renderListContainer();
-          });
-          mount.append(more);
-        }
+        });
       };
       renderListContainer();
     };
+
+    const confirmDelete = question => ftConfirmDelete(doc, question, () => ftDownloadBackup(tab, state.profile.id, state.username));
 
     const renderHistoryTab = (parent, sel) => {
       const validIds = new Set(state.snapshots.map(s => s.id));
@@ -9415,18 +11523,19 @@
       const bar = doc.createElement("div");
       bar.className = "ft-compare";
       const lbl = doc.createElement("label");
-      lbl.textContent = "Kay\u0131t Temizleme:";
+      lbl.textContent = "Kayıt Temizleme:";
 
       const ruleSel = doc.createElement("select");
       ruleSel.className = "ft-select";
+      ruleSel.setAttribute("aria-label", "Silme kuralı");
       const rules = [
-        ["keep1", "Son 1 kayd\u0131 tut (t\u00fcm eskileri sil)"],
-        ["keep5", "Son 5 kayd\u0131 tut"],
-        ["keep10", "Son 10 kayd\u0131 tut"],
-        ["keep30", "Son 30 kayd\u0131 tut"],
-        ["days7", "7 g\u00fcnden eskileri sil (sonuncuyu tut)"],
-        ["days30", "30 g\u00fcnden eskileri sil (sonuncuyu tut)"],
-        ["days90", "90 g\u00fcnden eskileri sil (sonuncuyu tut)"],
+        ["keep1", "Son 1 kaydı tut (tüm eskileri sil)"],
+        ["keep5", "Son 5 kaydı tut"],
+        ["keep10", "Son 10 kaydı tut"],
+        ["keep30", "Son 30 kaydı tut"],
+        ["days7", "7 günden eskileri sil (sonuncuyu tut)"],
+        ["days30", "30 günden eskileri sil (sonuncuyu tut)"],
+        ["days90", "90 günden eskileri sil (sonuncuyu tut)"],
       ];
       for (const [val, text] of rules) {
         const opt = doc.createElement("option");
@@ -9441,7 +11550,7 @@
       applyBtn.type = "button";
       applyBtn.className = "ft-btn sm";
       applyBtn.disabled = state.snapshots.length <= 1;
-      applyBtn.textContent = "Eski Kay\u0131tlar\u0131 Sil";
+      applyBtn.textContent = "Eski Kayıtları Sil";
       applyBtn.addEventListener("click", async () => {
         const rule = state.pruneRule;
         const opts = rule.startsWith("keep")
@@ -9455,47 +11564,41 @@
           previewCount = state.snapshots.filter(s => s.id !== latestId && s.at < now - opts.olderThanMs).length;
         }
         if (!previewCount) {
-          ftShowToast(doc, "Bu kurala g\u00f6re silinecek eski kay\u0131t yok.");
+          ftShowToast(doc, "Bu kurala göre silinecek eski kayıt yok.");
           return;
         }
-        if (!tab.confirm(previewCount + " eski kay\u0131t kal\u0131c\u0131 olarak silinsin mi?")) return;
+        if (!(await confirmDelete(previewCount + " eski kayıt kalıcı olarak silinsin mi?"))) return;
         const res = await ftStore.pruneOldSnapshots(state.profile.id, { ...opts, now });
         state.selectedSnapIds.clear();
         await resolveTarget();
-        ftShowToast(doc, res.deletedCount + " eski kay\u0131t silindi.");
+        ftShowToast(doc, res.deletedCount + " eski kayıt silindi.");
         render();
       });
 
       bar.append(lbl, ruleSel, applyBtn);
 
-      if (state.selectedSnapIds.size > 0) {
-        const delSelBtn = doc.createElement("button");
-        delSelBtn.type = "button";
-        delSelBtn.className = "ft-btn danger sm";
-        delSelBtn.textContent = "Se\u00e7ilileri Sil (" + state.selectedSnapIds.size + ")";
-        delSelBtn.addEventListener("click", async () => {
-          const ids = [...state.selectedSnapIds];
-          if (!tab.confirm("Se\u00e7ilen " + ids.length + " kay\u0131t silinsin mi?")) return;
-          const res = await ftStore.deleteSnapshots(state.profile.id, ids);
-          state.selectedSnapIds.clear();
-          await resolveTarget();
-          ftShowToast(doc, res.deletedCount + " kay\u0131t silindi.");
-          render();
-        });
-        bar.append(delSelBtn);
-      }
+      const delSelBtn = ftButton(doc, "", async () => {
+        const ids = [...state.selectedSnapIds];
+        if (!ids.length || !(await confirmDelete(delSelBtn.textContent + " işlemi onaylansın mı?"))) return;
+        const res = await ftStore.deleteSnapshots(state.profile.id, ids);
+        state.selectedSnapIds.clear();
+        await resolveTarget();
+        ftShowToast(doc, res.deletedCount + " kayıt silindi.");
+        render();
+      }, "ft-btn danger sm");
+      bar.append(delSelBtn);
 
       const wipeAllBtn = doc.createElement("button");
       wipeAllBtn.type = "button";
       wipeAllBtn.className = "ft-btn danger sm";
       wipeAllBtn.style.marginLeft = "auto";
-      wipeAllBtn.textContent = "T\u00fcm Kay\u0131tlar\u0131 Sil (" + state.snapshots.length + ")";
+      wipeAllBtn.textContent = "Tüm Kayıtları Sil (" + state.snapshots.length + ")";
       wipeAllBtn.addEventListener("click", async () => {
-        if (!tab.confirm("@" + state.username + " profilindeki t\u00fcm " + state.snapshots.length + " kay\u0131t silinsin mi?")) return;
+        if (!(await confirmDelete("@" + state.username + " profilindeki tüm " + state.snapshots.length + " kayıt silinsin mi?"))) return;
         const res = await ftStore.pruneOldSnapshots(state.profile.id, { keepLast: 0 });
         state.selectedSnapIds.clear();
         await resolveTarget();
-        ftShowToast(doc, res.deletedCount + " kay\u0131t silindi.");
+        ftShowToast(doc, res.deletedCount + " kayıt silindi.");
         render();
       });
       bar.append(wipeAllBtn);
@@ -9505,28 +11608,51 @@
       wrap.className = "ft-table-wrap";
       const table = doc.createElement("table");
       table.className = "ft-table";
+      table.setAttribute("aria-label", "Tarama geçmişi");
       const thead = doc.createElement("thead");
       const hrow = doc.createElement("tr");
 
       const thCheck = doc.createElement("th");
       const checkAll = doc.createElement("input");
       checkAll.type = "checkbox";
-      checkAll.title = "T\u00fcm eski kay\u0131tlar\u0131 se\u00e7 (sonuncusu hari\u00e7)";
+      checkAll.setAttribute("aria-label", "Tüm eski kayıtları seç");
+      checkAll.title = "Tüm eski kayıtları seç (sonuncusu hariç)";
       const oldIds = state.snapshots.slice(0, Math.max(0, state.snapshots.length - 1)).map(s => s.id);
-      checkAll.checked = oldIds.length > 0 && oldIds.every(id => state.selectedSnapIds.has(id));
+      const rows = [];
+      const updateSelection = () => {
+        const selected = rows.filter(({ snap }) => state.selectedSnapIds.has(snap.id));
+        checkAll.checked = oldIds.length > 0 && oldIds.every(id => state.selectedSnapIds.has(id));
+        checkAll.indeterminate = !checkAll.checked && oldIds.some(id => state.selectedSnapIds.has(id));
+        delSelBtn.hidden = !selected.length;
+        if (selected.length) delSelBtn.textContent = "Seçilileri Sil (" + selected.length + ") · " +
+          ftFormatDateTime(selected[selected.length - 1].snap.at) + " – " + ftFormatDateTime(selected[0].snap.at);
+        for (const { tr, cb, snap } of rows) {
+          cb.checked = state.selectedSnapIds.has(snap.id);
+          tr.classList.toggle("selected", cb.checked);
+        }
+      };
       checkAll.disabled = oldIds.length === 0;
       checkAll.addEventListener("change", () => {
         if (checkAll.checked) {
           for (const id of oldIds) state.selectedSnapIds.add(id);
         } else {
-          state.selectedSnapIds.clear();
+          for (const id of oldIds) state.selectedSnapIds.delete(id);
         }
-        render();
+        updateSelection();
       });
       thCheck.append(checkAll);
       hrow.append(thCheck);
 
-      for (const col of ["Tarih / Saat", "Takip\u00e7i", "Takip", "Geri Etmeyen", "Profil Etmiyor", "Yeni Geri Etmeyen", "\u00c7ift Kopma", "Durum", "Not", "\u0130\u015flemler"]) {
+      const columns = ["Tarih / Saat", "Takipçi", "Takip", "Geri takip etmeyen", "Profilin etmediği", "Yeni geri etmeyen", "Karşılıklı biten", "Durum", "Not", "İşlemler"];
+      const details = ftButton(doc, "Tüm sütunlar", () => {
+        const expanded = details.getAttribute("aria-pressed") !== "true";
+        details.setAttribute("aria-pressed", String(expanded));
+        details.textContent = expanded ? "Özet sütunlar" : "Tüm sütunlar";
+        table.classList.toggle("ft-expanded", expanded);
+      });
+      details.setAttribute("aria-pressed", "false");
+      bar.append(details);
+      for (const col of columns) {
         const th = doc.createElement("th");
         th.textContent = col;
         hrow.append(th);
@@ -9539,17 +11665,19 @@
         const prev = ftFindPreviousComplete(state.snapshots, idx);
         const snapDiff = ftComputeDiff(prev, snap, state.snapshots);
         const tr = doc.createElement("tr");
-        if (snap.id === sel.targetSnap?.id || snap.id === sel.baseSnap?.id) tr.className = "selected";
+
 
         const tdCheck = doc.createElement("td");
         const cb = doc.createElement("input");
         cb.type = "checkbox";
+        cb.setAttribute("aria-label", ftFormatDateTime(snap.at) + " kaydını seç");
         cb.checked = state.selectedSnapIds.has(snap.id);
         cb.addEventListener("change", () => {
           if (cb.checked) state.selectedSnapIds.add(snap.id);
           else state.selectedSnapIds.delete(snap.id);
-          render();
+          updateSelection();
         });
+        rows.push({ tr, cb, snap });
         tdCheck.append(cb);
 
         const tdDate = doc.createElement("td");
@@ -9558,31 +11686,33 @@
           const b = doc.createElement("span");
           b.className = "ft-tag info";
           b.style.marginLeft = "6px";
-          b.textContent = "Hedef";
+          b.textContent = "Gösterilen";
           tdDate.append(b);
         } else if (snap.id === sel.baseSnap?.id) {
           const b = doc.createElement("span");
           b.className = "ft-tag muted";
           b.style.marginLeft = "6px";
-          b.textContent = "Baz";
+          b.textContent = "Karşılaştırılan";
           tdDate.append(b);
         }
 
         const tdFol = doc.createElement("td");
-        tdFol.textContent = snapDiff.counts.currFollowers + (snapDiff.isBaseline ? "" : " (" + ftFormatDelta(snapDiff.counts.deltaFollowers) + ")");
+        tdFol.textContent = snapDiff.counts.currFollowers.toLocaleString("tr-TR") + (snapDiff.isBaseline ? "" : " (" + ftFormatDelta(snapDiff.counts.deltaFollowers) + ")");
 
         const tdFing = doc.createElement("td");
-        tdFing.textContent = snapDiff.counts.currFollowing + (snapDiff.isBaseline ? "" : " (" + ftFormatDelta(snapDiff.counts.deltaFollowing) + ")");
+        tdFing.textContent = snapDiff.counts.currFollowing.toLocaleString("tr-TR") + (snapDiff.isBaseline ? "" : " (" + ftFormatDelta(snapDiff.counts.deltaFollowing) + ")");
 
         const tdO = doc.createElement("td");
-        tdO.textContent = String(snapDiff.counts.currO);
+        tdO.textContent = snapDiff.counts.currO.toLocaleString("tr-TR");
 
         const tdI = doc.createElement("td");
-        tdI.textContent = String(snapDiff.counts.currI);
+        tdI.textContent = snapDiff.counts.currI.toLocaleString("tr-TR");
 
+        /* What a partly read list misses would be counted here as people who left. */
+        const comparable = !snapDiff.isBaseline && ftSnapshotStatus(snap) !== "incomplete";
         const tdNewO = doc.createElement("td");
-        if (snapDiff.isBaseline) {
-          tdNewO.textContent = "\u2014";
+        if (!comparable) {
+          tdNewO.textContent = "—";
         } else {
           const b = doc.createElement("span");
           b.className = "ft-tag " + (snapDiff.byKey["M->O"].length ? "danger" : snapDiff.newNotFollowingBack.length ? "warn" : "good");
@@ -9591,8 +11721,8 @@
         }
 
         const tdBreak = doc.createElement("td");
-        if (snapDiff.isBaseline) {
-          tdBreak.textContent = "\u2014";
+        if (!comparable) {
+          tdBreak.textContent = "—";
         } else {
           const b = doc.createElement("span");
           b.className = "ft-tag " + (snapDiff.mutualBreaks.length ? "critical" : "muted");
@@ -9601,11 +11731,12 @@
         }
 
         const tdStatus = doc.createElement("td");
-        const isComp = snap.complete?.followers !== false && snap.complete?.following !== false;
+        const status = ftSnapshotStatus(snap);
         const stTag = doc.createElement("span");
-        stTag.className = "ft-tag " + (isComp ? "good" : "warn");
-        stTag.textContent = isComp ? "Tam" : "Eksik";
-        if (!isComp && snap.warnings?.length) stTag.title = snap.warnings.join(" ");
+        stTag.className = "ft-tag " + FT_STATUS_TAG[status].tone;
+        stTag.textContent = FT_STATUS_TAG[status].text;
+        if (status === "unverified") stTag.title = FT_UNVERIFIED_NOTE;
+        else if (status === "incomplete" && snap.warnings?.length) stTag.title = snap.warnings.join(" ");
         tdStatus.append(stTag);
 
         const tdNote = doc.createElement("td");
@@ -9613,8 +11744,9 @@
         noteBtn.type = "button";
         noteBtn.className = "ft-btn sm";
         noteBtn.textContent = snap.note ? snap.note : "+ Not";
+        noteBtn.dataset.ftFocus = "note-" + idx;
         noteBtn.addEventListener("click", async () => {
-          const next = tab.prompt("Bu kay\u0131t i\u00e7in k\u0131sa not:", snap.note || "");
+          const next = await ftAsk(doc, "Kayıt notu", ftFormatDateTime(snap.at), "Kaydet", snap.note || "");
           if (next === null) return;
           await ftStore.updateSnapshotNote(state.profile.id, snap.id, next);
           await resolveTarget();
@@ -9623,47 +11755,50 @@
         tdNote.append(noteBtn);
 
         const tdAct = doc.createElement("td");
-        tdAct.style.cssText = "white-space:nowrap;display:flex;gap:6px";
+        const rowActions = doc.createElement("div");
+        rowActions.className = "ft-table-actions";
+        tdAct.append(rowActions);
         const inspectBtn = doc.createElement("button");
         inspectBtn.type = "button";
         inspectBtn.className = "ft-btn sm";
-        inspectBtn.textContent = "\u0130ncele";
+        inspectBtn.textContent = "İncele";
         inspectBtn.addEventListener("click", () => {
           state.targetSnapId = snap.id;
           state.baseSnapId = prev ? prev.id : "";
           state.activeTab = prev ? "changes" : "notFollowingBack";
           render();
         });
-        tdAct.append(inspectBtn);
+        rowActions.append(inspectBtn);
 
         if (sel.targetSnap && snap.at < sel.targetSnap.at) {
           const baseBtn = doc.createElement("button");
           baseBtn.type = "button";
           baseBtn.className = "ft-btn sm";
-          baseBtn.textContent = "Baz Se\u00e7";
+          baseBtn.textContent = "Karşılaştır";
           baseBtn.addEventListener("click", () => {
             state.baseSnapId = snap.id;
             state.activeTab = "changes";
             render();
           });
-          tdAct.append(baseBtn);
+          rowActions.append(baseBtn);
         }
 
+        const secondary = [];
         if (idx > 0) {
           const olderBtn = doc.createElement("button");
           olderBtn.type = "button";
           olderBtn.className = "ft-btn sm";
           olderBtn.textContent = "Eskilerini sil";
-          olderBtn.title = "Bu kay\u0131ttan daha eski olan " + idx + " kayd\u0131 sil";
+          olderBtn.title = "Bu kayıttan daha eski olan " + idx + " kaydı sil";
           olderBtn.addEventListener("click", async () => {
-            if (!tab.confirm(ftFormatDateTime(snap.at) + " tarihinden eski " + idx + " kay\u0131t silinsin mi?")) return;
+            if (!(await confirmDelete(ftFormatDateTime(snap.at) + " tarihinden eski " + idx + " kayıt silinsin mi?"))) return;
             const res = await ftStore.pruneOldSnapshots(state.profile.id, { beforeAt: snap.at });
             state.selectedSnapIds.clear();
             await resolveTarget();
-            ftShowToast(doc, res.deletedCount + " eski kay\u0131t silindi.");
+            ftShowToast(doc, res.deletedCount + " eski kayıt silindi.");
             render();
           });
-          tdAct.append(olderBtn);
+          secondary.push(olderBtn);
         }
 
         const delBtn = doc.createElement("button");
@@ -9671,24 +11806,32 @@
         delBtn.className = "ft-btn danger sm";
         delBtn.textContent = "Sil";
         delBtn.addEventListener("click", async () => {
-          if (!tab.confirm(ftFormatDateTime(snap.at) + " kayd\u0131 silinsin mi?")) return;
+          if (!(await confirmDelete(ftFormatDateTime(snap.at) + " kaydı silinsin mi?"))) return;
           await ftStore.deleteSnapshot(state.profile.id, snap.id);
           state.selectedSnapIds.delete(snap.id);
           await resolveTarget();
           render();
         });
-        tdAct.append(delBtn);
+        secondary.push(delBtn);
+        rowActions.append(ftMakeMenu(doc, secondary, "Diğer"));
 
-        tr.append(tdCheck, tdDate, tdFol, tdFing, tdO, tdI, tdNewO, tdBreak, tdStatus, tdNote, tdAct);
+        const cells = [tdDate, tdFol, tdFing, tdO, tdI, tdNewO, tdBreak, tdStatus, tdNote, tdAct];
+        cells.forEach((cell, index) => cell.setAttribute("data-label", columns[index]));
+        tr.append(tdCheck, ...cells);
         tbody.append(tr);
       }
 
+      updateSelection();
       table.append(thead, tbody);
       wrap.append(table);
       parent.append(wrap);
     };
 
     render();
+    /* "Start the first scan" on the dashboard leads here. */
+    const scanNow = !!state.profile && tab.__ftScanOnOpen === state.profile.id;
+    tab.__ftScanOnOpen = null;
+    if (scanNow) runScan(false, false);
   }
 
   function showFollowTracker(tab, targetRef) {
@@ -9776,6 +11919,10 @@
     }
     if (typeof GM_registerMenuCommand === "function" && !window.__instagramDownloaderMenu) {
       window.__instagramDownloaderMenu = true;
+      GM_registerMenuCommand("Hikâyeleri Gizli İzle", () => {
+        if (isStoryPage()) pauseActiveStory();
+        openSecretStories(profileOfPage() || storyPageUsername());
+      });
       GM_registerMenuCommand("İndirilenler", () => openDownloads(DOWNLOADS_SITE));
       GM_registerMenuCommand("Takip Takibi", () => openFollowTracker(profileOfPage()));
       GM_registerMenuCommand("Takip Takibi (T\u00fcm Profiller)", () => openFollowTracker(null));
