@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Instagram Downloader
-// @version      1.2.22
+// @version      1.2.23
 // @description  Instagram’da fotoğraf, video, hikâye ve profil fotoğrafı indirme düğmeleri ve takip takibi.
 // @match        https://www.instagram.com/*
 // @grant        GM_getValue
@@ -4255,13 +4255,25 @@
     return bars;
   }
 
-  /* The post an action row belongs to: its article or post window, or for Reels the nearest
-     ancestor holding media. */
+  /* Whether an element sits in a vertically scrolling box below "top", such as the comment list
+     beside a post. Comments can hold tall GIF stickers, which are never the post's media.
+     A carousel scrolls sideways, so its slides are not caught. */
+  function inCommentScroll(element, top) {
+    for (let node = element.parentElement; node && node !== top; node = node.parentElement) {
+      const overflow = getComputedStyle(node).overflowY;
+      if ((overflow === "auto" || overflow === "scroll") && node.scrollHeight > node.clientHeight) return true;
+    }
+    return false;
+  }
+
+  /* The post an action row belongs to: its article or post window, or (Reels, and a post's own
+     page, which has no article) the nearest ancestor holding media outside the comment list. */
   function mediaScopeOf(container) {
     const post = container.closest('article, [role="dialog"]');
     if (post) return post;
     for (let node = container.parentElement, level = 0; node && node !== document.body && level < 6; node = node.parentElement, level++) {
-      if ([...node.querySelectorAll("video, img")].some(element => isUsableMedia(element, false))) return node;
+      if ([...node.querySelectorAll("video, img")].some(element =>
+        isUsableMedia(element, false) && !inCommentScroll(element, node))) return node;
     }
     return null;
   }
@@ -4272,8 +4284,9 @@
     const scope = mediaScopeOf(container);
     if (!scope) return null;
     const area = box => (box.right - box.left) * (box.bottom - box.top);
-    const candidates = [...scope.querySelectorAll("video, img")]
-      .filter(element => isUsableMedia(element, false))
+    const usable = [...scope.querySelectorAll("video, img")].filter(element => isUsableMedia(element, false));
+    const outsideComments = usable.filter(element => !inCommentScroll(element, scope));
+    const candidates = (outsideComments.length ? outsideComments : usable)
       .map(element => ({ element, box: clippedBox(element) }))
       .filter(candidate => candidate.box)
       .map(candidate => ({ element: candidate.element, area: area(candidate.box) }))
