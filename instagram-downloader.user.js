@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Instagram Downloader
-// @version      1.2.21
+// @version      1.2.22
 // @description  Instagram’da fotoğraf, video, hikâye ve profil fotoğrafı indirme düğmeleri ve takip takibi.
 // @match        https://www.instagram.com/*
 // @grant        GM_getValue
@@ -88,6 +88,9 @@
   };
   const gm = typeof GM_getValue === "function" && typeof GM_setValue === "function" &&
     typeof GM_listValues === "function" && typeof GM_deleteValue === "function";
+
+  const STORY_ICONS_KEY = "settings:storyIcons";
+  let showStoryIcons = !gm || GM_getValue(STORY_ICONS_KEY, true) !== false;
 
   /* Buttons that change colour once downloaded, painted again on every scan (a carousel's
      button follows the photo shown) and once the saved downloads have been read. */
@@ -4526,7 +4529,7 @@
 
   /* The home feed story circle under target, or null. Only active on the home page ("/"). */
   function storyTrayCircleOf(target) {
-    if (location.pathname !== "/") return null;
+    if (!showStoryIcons || location.pathname !== "/") return null;
     const button = target?.closest?.('button, [role="button"]');
     if (!button || button.closest('article, nav, aside, [role="dialog"]') || button.closest(HIGHLIGHT_LINK) || button.closest(HOST_TAG)) return null;
     if (document.querySelector("main") && !button.closest("main")) return null;
@@ -4584,7 +4587,7 @@
         const target = { element, kind, anchor, slides: !!frame };
         if (kind === "avatar") {
           target.username = profileOfPage();
-          target.restricted = avatarStoryRestricted(element, target.username);
+          target.restricted = !showStoryIcons || avatarStoryRestricted(element, target.username);
         }
         if (shared < 0) targets.push(target);
         else if (shownArea(element) > shownArea(targets[shared].element)) targets[shared] = target;
@@ -4603,7 +4606,7 @@
         if (shown && !isUncovered(link, ...centreOf(shown))) continue;
         targets.push({ element: link, kind: "reelTile", anchor: link });
       }
-    } else {
+    } else if (showStoryIcons) {
       targets.push(...findStoryPreviewCards(targets));
     }
     return targets;
@@ -5684,6 +5687,7 @@
       repaintAll();
     }, 400);
     return {
+      refresh: safeScan,
       stop() {
         clearInterval(timer);
         clearTimeout(pending);
@@ -11905,6 +11909,16 @@
     alert("Bir sorun oluştu: " + error.message);
   }
 
+  function registerStoryIconsMenu(id) {
+    const label = (showStoryIcons ? "☑ " : "☐ ") + "Gizli izleme simgelerini göster";
+    const command = GM_registerMenuCommand(label, () => {
+      GM_setValue(STORY_ICONS_KEY, !showStoryIcons);
+      showStoryIcons = !showStoryIcons;
+      window.__instagramDownloader?.refresh();
+      registerStoryIconsMenu(command);
+    }, { id });
+  }
+
   /* Each bookmarklet click turns the buttons on or off. */
   function startNow() {
     if (!/(^|\.)instagram\.com$/.test(location.hostname)) {
@@ -11923,6 +11937,7 @@
         if (isStoryPage()) pauseActiveStory();
         openSecretStories(profileOfPage() || storyPageUsername());
       });
+      if (gm) registerStoryIconsMenu();
       GM_registerMenuCommand("İndirilenler", () => openDownloads(DOWNLOADS_SITE));
       GM_registerMenuCommand("Takip Takibi", () => openFollowTracker(profileOfPage()));
       GM_registerMenuCommand("Takip Takibi (T\u00fcm Profiller)", () => openFollowTracker(null));
@@ -11935,6 +11950,7 @@
     const stopThemeWatch = ftWatchInstagramTheme();
     const buttons = startButtons();
     window.__instagramDownloader = {
+      refresh: buttons.refresh,
       stop() {
         stopThemeWatch();
         buttons.stop();

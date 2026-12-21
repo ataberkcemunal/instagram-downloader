@@ -34,6 +34,9 @@ highlights and profile pictures, at the best quality available to your browser.
 
 ## View stories in a separate tab
 
+To hide the icons on profiles, home story circles and side previews, uncheck **Gizli izleme simgelerini göster** in Tampermonkey.
+The setting is on by default and saved across visits. Download buttons and the menu command remain available.
+
 Choose **Hikâyeleri Gizli İzle** in Tampermonkey and enter a username or a profile or story URL.
 You can view active stories that your signed-in account can access. You can also hover over
 one of these places and click the viewer button.
