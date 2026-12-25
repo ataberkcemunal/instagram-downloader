@@ -109,10 +109,18 @@ files private. Only import backups you trust.
 3. Reload Instagram. If your browser blocks pop-ups on instagram.com, allow them. Open and the
    All posts / All highlights galleries open new tabs.
 
-## Note
+## Disclaimer
 
-This project is not affiliated with Instagram or Meta. Respect the rights of the people whose
-content you download and Instagram's terms of use.
+- This is an independent project. It is not affiliated with, endorsed by or sponsored by Instagram or Meta.
+  Product names and trademarks belong to their owners and are used only to describe compatibility.
+- The script does not grant you any rights to the content you save. Save only your own content or
+  content you have permission or another legal right to save. Do not republish or sell other
+  people's work without permission.
+- You are responsible for how you use the script, including compliance with copyright and privacy
+  law and with Instagram's terms. Using it may breach those terms and lead to limits on your account.
+- The script is provided "as is", without warranty, as described in the [MIT License](LICENSE).
+- Rights holders can report concerns about this repository by opening an
+  [issue](https://github.com/ataberkcemunal/instagram-downloader/issues).
 
 ## License
 

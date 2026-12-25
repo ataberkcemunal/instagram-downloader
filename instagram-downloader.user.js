@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Instagram Downloader
-// @version      1.2.23
+// @version      1.2.24
 // @description  Instagram’da fotoğraf, video, hikâye ve profil fotoğrafı indirme düğmeleri ve takip takibi.
 // @match        https://www.instagram.com/*
 // @grant        GM_getValue
