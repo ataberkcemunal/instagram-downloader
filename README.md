@@ -29,6 +29,7 @@ highlights and profile pictures, at the best quality available to your browser.
 - In the galleries, clicking a photo or video enlarges it in the same page.
   `←` `→` go through every photo and video, `↑` `↓` jump between posts or highlights, `Space`
   plays or pauses, `S` saves, `F` saves a story video's first frame and `Esc` closes.
+  Click a photo or use the mouse wheel (or pinch) to zoom; drag to move it.
   Shortcut help is available in the viewer. On touchscreens, use the card menu for media actions.
   If loading fails, retry from the gallery.
 

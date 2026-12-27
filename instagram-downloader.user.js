@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Instagram Downloader
-// @version      1.2.24
+// @version      1.3.0
 // @description  Instagram’da fotoğraf, video, hikâye ve profil fotoğrafı indirme düğmeleri ve takip takibi.
 // @match        https://www.instagram.com/*
 // @grant        GM_getValue
@@ -1187,40 +1187,89 @@
 
   const extensionFromUrl = url => (pathOf(url)?.match(/\.(jpe?g|png|webp|gif|heic)$/i)?.[1] || "jpg").toLowerCase().replace("jpeg", "jpg");
 
-  /* Clicking the image zooms to full size (twice the size for small photos) keeping the clicked
-     point under the pointer; clicking again fits it. box: the flex container holding the image;
-     scroller: what scrolls while it is zoomed, box itself or the page. */
-  function zoomOnClick(image, box, scroller, fitStyle) {
-    let zoomed = false;
-    image.addEventListener("click", event => {
-      const rect = image.getBoundingClientRect();
-      const ratioX = (event.clientX - rect.left) / rect.width;
-      const ratioY = (event.clientY - rect.top) / rect.height;
-      zoomed = !zoomed;
-      if (!zoomed) {
-        box.style.alignItems = box.style.justifyContent = "center";
-        image.style.cssText = fitStyle;
-        return;
-      }
-      const width = Math.max(image.naturalWidth, rect.width * 2);
-      /* margin:auto in the flex box keeps a zoomed photo that still fits the window centred (a
-         small photo stayed where it was instead of jumping to the top), while one larger than the
-         window starts at the edge and can be scrolled to every side; centring it with
-         justify-content would cut off its top and left. */
+  /* Click: zooms to full size (twice the size for small photos), or fits the photo again. Wheel or
+     trackpad pinch: zooms in and out, down to the fitted size. Both keep the point under the
+     pointer in place. A zoomed photo is moved by dragging it. box: the flex container holding the
+     image; scroller: what scrolls while it is zoomed, box itself or the page. */
+  const zoomFactor = event => {
+    const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1);
+    /* A pinch arrives as a wheel event with Ctrl and much smaller steps. */
+    return Math.exp(-Math.max(-120, Math.min(120, pixels)) * (event.ctrlKey ? 0.01 : 0.002));
+  };
+  function makeZoomable(image, box, scroller, fitStyle) {
+    /* The width when fitted; 0 while it is fitted. */
+    let fitWidth = 0;
+    let drag = null;
+    let dragged = false;
+    image.draggable = false;
+    const fit = () => {
+      fitWidth = 0;
+      box.style.alignItems = box.style.justifyContent = "center";
+      image.style.cssText = fitStyle;
+    };
+    const zoomTo = (width, event) => {
+      const before = image.getBoundingClientRect();
+      if (!fitWidth) fitWidth = before.width;
+      const ratioX = (event.clientX - before.left) / before.width;
+      const ratioY = (event.clientY - before.top) / before.height;
+      /* margin:auto keeps a photo that still fits centred, while a larger one starts at the edge
+         and can be scrolled to every side; centring it with justify-content would cut off its top
+         and left. */
       box.style.alignItems = box.style.justifyContent = "flex-start";
       image.style.cssText = "flex:none;margin:auto;max-width:none;max-height:none;cursor:zoom-out;width:" + width + "px";
-      const zoomedRect = image.getBoundingClientRect();
-      const origin = box === scroller ? box.getBoundingClientRect() : { left: 0, top: 0 };
-      scroller.scrollLeft = ratioX * zoomedRect.width - (event.clientX - origin.left);
-      scroller.scrollTop = ratioY * zoomedRect.height - (event.clientY - origin.top);
+      const after = image.getBoundingClientRect();
+      scroller.scrollLeft += after.left + ratioX * after.width - event.clientX;
+      scroller.scrollTop += after.top + ratioY * after.height - event.clientY;
+    };
+    image.addEventListener("click", event => {
+      if (dragged) {
+        dragged = false;
+        return;
+      }
+      if (fitWidth) fit();
+      else zoomTo(Math.max(image.naturalWidth, image.getBoundingClientRect().width * 2), event);
     });
+    image.addEventListener("wheel", event => {
+      /* Sideways scrolling still moves a zoomed photo. */
+      if (!event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+      event.preventDefault();
+      const now = image.getBoundingClientRect().width;
+      if (!now || !image.naturalWidth) return;
+      const smallest = fitWidth || now;
+      const width = Math.min(now * zoomFactor(event), Math.max(image.naturalWidth, smallest) * 4);
+      if (width > smallest * 1.01) zoomTo(width, event);
+      else if (fitWidth) fit();
+    }, { passive: false });
+    image.addEventListener("pointerdown", event => {
+      dragged = false;
+      /* Touch scrolls by itself. */
+      if (!fitWidth || event.button || event.pointerType === "touch") return;
+      drag = { x: event.clientX, y: event.clientY, left: scroller.scrollLeft, top: scroller.scrollTop };
+      image.setPointerCapture(event.pointerId);
+    });
+    image.addEventListener("pointermove", event => {
+      if (!drag) return;
+      const x = event.clientX - drag.x;
+      const y = event.clientY - drag.y;
+      if (!dragged && Math.hypot(x, y) < 5) return;
+      dragged = true;
+      image.style.cursor = "grabbing";
+      scroller.scrollLeft = drag.left - x;
+      scroller.scrollTop = drag.top - y;
+    });
+    const drop = () => {
+      drag = null;
+      if (fitWidth) image.style.cursor = "zoom-out";
+    };
+    image.addEventListener("pointerup", drop);
+    image.addEventListener("pointercancel", drop);
   }
 
   /* Gallery names already include the publication time and any slide number. */
   const tabFileBase = (base, fromGallery) => fromGallery ? base : base + " " + fileStamp();
 
   /* Shows a photo or frame in the tab, from a blob or, when the file couldn't be fetched, from
-     its address. The button or S saves it; clicking zooms. */
+     its address. The button or S saves it; click and wheel zoom. */
   function showImage(tab, { blob, url }, namePrefix, fromGallery) {
     if (tab.closed) return;
     const name = tabFileBase(namePrefix, fromGallery) + "." + (blob ? extensionOf(blob.type) : extensionFromUrl(url));
@@ -1232,7 +1281,7 @@
     image.style.cssText = fitStyle;
     doc.body.append(image);
 
-    zoomOnClick(image, doc.body, doc.scrollingElement, fitStyle);
+    makeZoomable(image, doc.body, doc.scrollingElement, fitStyle);
 
     const save = async () => {
       const file = blob || await fetchBlob(url).catch(() => {
@@ -2127,8 +2176,9 @@
   /* One photo or video in a gallery tab (highlights or posts), at its full resolution, with enlarge
      and download buttons on hover. Enlarging, or clicking it, shows it in the viewer.
      A video whose address isn't known yet comes with media.load, which fills in the address and
-     the details; it runs once, when the video is first shown in the viewer or saved. */
-  function mediaTile(tab, media, name, label, { withCover = false, story = false, besties = false } = {}) {
+     the details; it runs once, when the video is first shown in the viewer or saved.
+     saveInHead: the download button is at the top of the card instead (a post with one item). */
+  function mediaTile(tab, media, name, label, { withCover = false, story = false, besties = false, saveInHead = false } = {}) {
     const doc = tab.document;
     const tile = doc.createElement("div");
     tile.className = "tile";
@@ -2222,7 +2272,7 @@
       /* The object itself, not a copy: media.load may still add the caption to it. */
       key: () => media.key, story: () => story, details: () => media.details ? Object.assign(media.details, { picture: media.image }) : null,
     } : null];
-    const host = makeHost(tab, PILL_CSS, [["post", [["expand", "Büyüt", () => openViewer(tab, tile)], ...extraButtons, downloadButton]]]);
+    const host = makeHost(tab, PILL_CSS, [["post", [["expand", "Büyüt", () => openViewer(tab, tile)], ...extraButtons, ...(saveInHead ? [] : [downloadButton])]]]);
     /* What the viewer needs to show this tile; the download button comes first there. */
     tile.view = { media, isVideo, label, ready, buttons: [downloadButton, ...extraButtons, ["open", "Yeni sekmede aç", openInTab]] };
     tile.append(host);
@@ -2418,7 +2468,7 @@
       warning.hidden = !media.storyLink;
       details.textContent = (text.textContent ? text.textContent + "\n\n" : "") +
         "← →  Önceki / sonraki\n↑ ↓  Önceki / sonraki grup\nS  İndir" +
-        (tile.view.isVideo ? "\nBoşluk  Oynat / duraklat" : "") +
+        (tile.view.isVideo ? "\nBoşluk  Oynat / duraklat" : "\nTekerlek  Yakınlaştır / uzaklaştır\nSürükle  Büyütülen fotoğrafı gezdir") +
         (tile.view.buttons.some(([key]) => key === "frame") ? "\nF  İlk kareyi indir" : "") + "\nEsc  Kapat";
       previous.hidden = !targetOf("previous");
       next.hidden = !targetOf("next") && !main.dataset.loading;
@@ -2480,7 +2530,7 @@
         image.alt = view.media.alt || view.media.details?.text || view.label || "Galeri fotoğrafı";
         image.src = view.media.image;
         image.style.cssText = "cursor:zoom-in";
-        zoomOnClick(image, stage, stage, "cursor:zoom-in");
+        makeZoomable(image, stage, stage, "cursor:zoom-in");
         stage.replaceChildren(image);
       }
       const hadFocus = foot.contains(doc.activeElement);
@@ -3673,9 +3723,10 @@
         };
       }
       const tileMedia = { ...media, taken, details, alt: item.accessibility_caption || node.accessibility_caption };
-      grid.append(mediaTile(tab, tileMedia, name, label, { withCover: true }));
+      grid.append(mediaTile(tab, tileMedia, name, label, { withCover: true, saveInHead: items.length === 1 }));
     });
-    addDownloadAll(tab, { head, grid }, items.length > 1 ? "Bu gönderinin tüm fotoğraf ve videolarını indir" : "İndir", "tab small");
+    if (items.length > 1) addDownloadAll(tab, { head, grid }, "Bu gönderinin tüm fotoğraf ve videolarını indir", "tab small");
+    else head.append(makeHost(tab, PILL_CSS, [["tab small", [grid.firstElementChild.view.buttons[0]]]]));
     return items.length;
   }
 
