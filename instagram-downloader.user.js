@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Instagram Downloader
-// @version      1.3.0
+// @version      1.4.0
 // @description  Instagram’da fotoğraf, video, hikâye ve profil fotoğrafı indirme düğmeleri ve takip takibi.
 // @match        https://www.instagram.com/*
 // @grant        GM_getValue
@@ -198,13 +198,60 @@
     const { picture, ...kept } = details;
     const record = { ...kept, at: Date.now() };
     GM_setValue("i:" + key, record);
-    if (!picture || picture.startsWith("blob:")) return;
+    /* The page doesn't always say whose a video is or show its cover: then Instagram is asked. */
+    const usable = picture && !picture.startsWith("blob:");
+    if (!record.owner || !usable) {
+      completeDetails(key).catch(error => console.warn("[Instagram Downloader] couldn't look up the download", error));
+      return;
+    }
     fetchBlob(picture)
       .then(smallPicture)
       .then(thumb => {
         if (downloaded.has(key)) GM_setValue("i:" + key, { ...record, thumb });
       })
       .catch(error => console.warn("[Instagram Downloader] couldn't keep a small picture", error));
+  }
+
+  /* Whether a saved download lacks its owner or picture and Instagram can be asked for them. */
+  const canComplete = (key, info) => gm && /^m:\d+$/.test(key) && !(info?.owner && info?.thumb);
+
+  /* Fills in what a saved download lacks (owner, caption, link, picture) from Instagram's details
+     of its post, keeping what is known. Returns the new record, or null if Instagram has none. */
+  async function completeDetails(key) {
+    const info = GM_getValue("i:" + key, null);
+    if (!canComplete(key, info)) return null;
+    const pk = key.slice(2);
+    /* A photo of a multi-photo post is looked up through its post. */
+    const code = info?.link?.match(/\/(?:p|reel)\/([^/?#]+)/)?.[1];
+    const post = (await fetchMediaInfo(code ? shortcodeToPk(code) : pk))[0];
+    if (!post || !downloaded.has(key)) return null;
+    const children = post.carousel_media || [];
+    const index = children.findIndex(child => keyOfItem(child) === key);
+    const item = children[index] || post;
+    const user = post.user || post.owner;
+    const video = item.media_type === 2;
+    const story = isStoryItem(post);
+    const record = {
+      ...info,
+      owner: info?.owner || user?.username || "",
+      name: info?.name || user?.full_name || "",
+      text: info?.text || (post.caption?.text || "").trim(),
+      kind: info?.kind || (story ? (video ? "Hikâye videosu" : "Hikâye fotoğrafı") : video ? "Video" : "Fotoğraf") +
+        (index >= 0 && children.length > 1 ? " " + (index + 1) + "/" + children.length : ""),
+      link: /\/(?:p|reel|stories)\//.test(info?.link || "") || !post.code || story ? info?.link || "" : "https://www.instagram.com/p/" + post.code + "/",
+      at: info?.at || 0,
+    };
+    const picture = item.image_versions2?.candidates?.slice(-1)[0]?.url;
+    if (!record.thumb && picture) {
+      try {
+        record.thumb = await smallPicture(await fetchBlob(picture));
+      } catch (error) {
+        console.warn("[Instagram Downloader] couldn't keep a small picture", error);
+      }
+    }
+    if (!downloaded.has(key)) return null;
+    GM_setValue("i:" + key, record);
+    return record;
   }
 
   /* A picture at most 128 px on its longer side, as a JPEG data address (a few kB). */
@@ -1153,6 +1200,12 @@
     });
   }
 
+  /* Esc goes back from a photo's or video's own tab: closing it shows the one it was opened from.
+     In full screen the browser leaves full screen first. */
+  const closeOnEscape = tab => onKey(tab.document, "escape", () => {
+    if (!tab.document.fullscreenElement) tab.close();
+  });
+
   /* Saves a blob from a window. The file is fetched first so the given name applies: a link to
      another site's address ignores the download name. */
   function saveBlob(win, blob, name) {
@@ -1291,6 +1344,7 @@
     };
     const [downloadButton] = addTabButtons(tab, [["download", "İndir (S)", save]]);
     onKey(doc, "s", () => downloadButton.click());
+    closeOnEscape(tab);
     tab.focus();
   }
 
@@ -1457,6 +1511,7 @@
     ]);
     onKey(doc, "s", () => downloadButton.click());
     if (frameButton) onKey(doc, "f", () => frameButton.click());
+    closeOnEscape(tab);
     tab.focus();
   }
 
@@ -2176,9 +2231,8 @@
   /* One photo or video in a gallery tab (highlights or posts), at its full resolution, with enlarge
      and download buttons on hover. Enlarging, or clicking it, shows it in the viewer.
      A video whose address isn't known yet comes with media.load, which fills in the address and
-     the details; it runs once, when the video is first shown in the viewer or saved.
-     saveInHead: the download button is at the top of the card instead (a post with one item). */
-  function mediaTile(tab, media, name, label, { withCover = false, story = false, besties = false, saveInHead = false } = {}) {
+     the details; it runs once, when the video is first shown in the viewer or saved. */
+  function mediaTile(tab, media, name, label, { withCover = false, story = false, besties = false } = {}) {
     const doc = tab.document;
     const tile = doc.createElement("div");
     tile.className = "tile";
@@ -2272,7 +2326,7 @@
       /* The object itself, not a copy: media.load may still add the caption to it. */
       key: () => media.key, story: () => story, details: () => media.details ? Object.assign(media.details, { picture: media.image }) : null,
     } : null];
-    const host = makeHost(tab, PILL_CSS, [["post", [["expand", "Büyüt", () => openViewer(tab, tile)], ...extraButtons, ...(saveInHead ? [] : [downloadButton])]]]);
+    const host = makeHost(tab, PILL_CSS, [["post", [["expand", "Büyüt", () => openViewer(tab, tile)], ...extraButtons, downloadButton]]]);
     /* What the viewer needs to show this tile; the download button comes first there. */
     tile.view = { media, isVideo, label, ready, buttons: [downloadButton, ...extraButtons, ["open", "Yeni sekmede aç", openInTab]] };
     tile.append(host);
@@ -3723,10 +3777,10 @@
         };
       }
       const tileMedia = { ...media, taken, details, alt: item.accessibility_caption || node.accessibility_caption };
-      grid.append(mediaTile(tab, tileMedia, name, label, { withCover: true, saveInHead: items.length === 1 }));
+      grid.append(mediaTile(tab, tileMedia, name, label, { withCover: true }));
     });
+    /* A post with one item has its download button on it. */
     if (items.length > 1) addDownloadAll(tab, { head, grid }, "Bu gönderinin tüm fotoğraf ve videolarını indir", "tab small");
-    else head.append(makeHost(tab, PILL_CSS, [["tab small", [grid.firstElementChild.view.buttons[0]]]]));
     return items.length;
   }
 
@@ -4850,7 +4904,9 @@
     const post = around.find(other => code && other.code === code) || around.find(other => other.carousel_media?.some(child => child.pk === item?.pk)) || item;
     const user = post?.user || post?.owner || item?.user || item?.owner;
     const story = mediaIsStory(media);
-    const owner = user?.username || location.pathname.match(/^\/stories\/(?!highlights\/)([^/]+)\//)?.[1] || profileOfPage() || "";
+    /* As the file's name does; "instagram" stands for an unknown owner there. */
+    const named = user?.username || findUsername(media, item);
+    const owner = named === "instagram" ? "" : named;
     const children = post?.carousel_media || [];
     const index = item ? children.findIndex(child => child.pk === item.pk) : -1;
     const kind = (story ? (video ? "Hikâye videosu" : "Hikâye fotoğrafı") : video ? "Video" : "Fotoğraf") +
@@ -5890,20 +5946,24 @@
       group.records.push(record);
       groups.set(id, group);
     }
+    const ownerText = info => !info.owner ? "" : info.name && info.name.toLowerCase() !== info.owner.toLowerCase()
+      ? info.owner + " (" + info.name + ")" : info.owner;
     const lines = [...groups.values()].map(group => {
       group.records.sort((a, b) => (b.info?.at || 0) - (a.info?.at || 0));
       const lead = group.records.find(record => record.info) || group.records[0];
       const fallback = site.describeKey(lead.key);
       const info = lead.info || {};
       const kinds = [...new Set(group.records.map(record => trKind(record.info?.kind) || site.describeKey(record.key).kind))];
-      const owner = info.owner ? (info.name && info.name.toLowerCase() !== info.owner.toLowerCase() ? info.owner + " (" + info.name + ")" : info.owner) : "";
+      const owner = ownerText(info);
       return {
         keys: group.keys,
+        incomplete: canComplete(lead.key, lead.info) ? lead.key : null,
         at: info.at || 0,
         owner,
         text: (info.text || "").replace(/^Highlight · /, "Öne çıkan · "),
         kind: site.kindOf ? site.kindOf(kinds) : kinds.join(", "),
-        link: info.link || fallback.link || "",
+        /* A download from the home feed may have kept only the feed's own address. */
+        link: (pathOf(info.link) !== "/" && info.link) || fallback.link || "",
         thumb: group.records.map(record => record.info?.thumb).find(Boolean) || "",
         round: fallback.round,
         id: fallback.id || "",
@@ -5946,6 +6006,43 @@
     feedback.setAttribute("role", "status");
     panel.append(header, feedback, list);
     root.append(style, panel);
+
+    /* Lines without an owner or picture are looked up as they come into view, one at a time with a
+       pause, so Instagram isn't flooded; after a few without an answer, no more are asked for. */
+    const waiting = [];
+    let looking = false;
+    let unanswered = 0;
+    const lookUp = async () => {
+      if (looking) return;
+      looking = true;
+      while (waiting.length && unanswered < 5 && host.isConnected) {
+        const { line, row } = waiting.shift();
+        /* Scrolled past or filtered out meanwhile: asked for when it shows again. */
+        if (!line.incomplete || !row.isConnected) continue;
+        const key = line.incomplete;
+        line.incomplete = null;
+        const info = await completeDetails(key).catch(() => null);
+        unanswered = info ? 0 : unanswered + 1;
+        if (info) {
+          line.owner = ownerText(info) || line.owner;
+          line.text = line.text || info.text;
+          line.link = info.link || line.link;
+          line.thumb = line.thumb || info.thumb || "";
+          if (line.keys.length === 1) line.kind = trKind(info.kind) || line.kind;
+          if (row.isConnected && !row.contains(root.activeElement)) row.replaceWith(renderLine(line));
+        }
+        await waitIn(window, 1200);
+      }
+      looking = false;
+    };
+    const inView = new IntersectionObserver(entries => {
+      for (const { isIntersecting, target } of entries) {
+        if (!isIntersecting) continue;
+        inView.unobserve(target);
+        waiting.push({ line: target.line, row: target });
+      }
+      lookUp();
+    }, { root: list });
 
     let shown = PAGE_SIZE;
     const matching = () => {
@@ -6074,10 +6171,15 @@
         (remaining[Math.min(index, remaining.length - 1)] || search).focus({ preventScroll: true });
       });
       row.append(remove);
+      if (line.incomplete) {
+        row.line = line;
+        inView.observe(row);
+      }
       return row;
     };
 
     const shut = () => {
+      inView.disconnect();
       host.remove();
       document.removeEventListener("keydown", onKey, true);
       if (opener?.isConnected) opener.focus({ preventScroll: true });
