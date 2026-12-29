@@ -21,8 +21,9 @@ highlights and profile pictures, at the best quality available to your browser.
 
 - **All posts**: the round ↗ button beside the profile's Posts tab opens every post in a new
   tab, each with all of its photos and videos (multi-photo posts side by side). More load as you
-  scroll. A switch shows only multi-photo posts. Reels that are only on the Reels tab are
-  included. A second switch hides all Reels. Each post has a button to save all its media.
+  scroll. Reels that are only on the Reels tab are included. A filter shows everything, leaves
+  out Reels or shows only multi-photo posts. Each post has a button to save all its media.
+  **Seç** lets you pick several posts and save them together.
 - **All Reels**: the same button beside the profile's Reels tab opens only the Reels.
 - **All highlights**: the "All" circle at the start of a profile's highlights opens every
   highlight in a new tab. Save the uncropped cover and all stories together for each highlight.
@@ -32,6 +33,8 @@ highlights and profile pictures, at the best quality available to your browser.
   Click a photo or use the mouse wheel (or pinch) to zoom; drag to move it.
   Shortcut help is available in the viewer. On touchscreens, use the card menu for media actions.
   If loading fails, retry from the gallery.
+- **Ayarlar** at the top right of a gallery holds the theme (same as Instagram, light or dark)
+  and a short usage guide.
 
 ## View stories in a separate tab
 

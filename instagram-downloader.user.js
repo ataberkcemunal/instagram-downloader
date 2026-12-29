@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Instagram Downloader
-// @version      1.5.3
+// @version      1.6.0
 // @description  Instagram’da fotoğraf, video, hikâye ve profil fotoğrafı indirme düğmeleri ve takip takibi.
 // @match        https://www.instagram.com/*
 // @grant        GM_getValue
@@ -1065,6 +1065,9 @@
     ".bar.story-circle button,.bar.highlight button{width:28px;height:28px}",
     ".bar.story-circle svg,.bar.highlight svg{width:16px;height:16px}",
     ".bar.tab{position:static}",
+    /* In a gallery card's or section's heading: flat, in the page's own colours. */
+    ".bar.tab.heading{padding:0;color:var(--g-link);background:none;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none}",
+    ".bar.tab.heading button:hover{background:var(--g-count-bg)}",
     ".bar.profile button{width:30px;height:30px}",
     ".bar.profile svg{width:17px;height:17px}",
     "button{width:34px;height:34px;border-radius:999px}",
@@ -2202,9 +2205,21 @@
     "h1{margin:0 0 4px;font-size:22px;font-weight:600;color:var(--g-strong)}",
     ".ft-btn{margin-left:12px;padding:6px 12px;border:1px solid var(--g-line);border-radius:999px;background:var(--g-btn);color:var(--g-text);font-family:inherit;font-size:12px;font-weight:600;line-height:1.2;font-family:inherit;cursor:pointer;vertical-align:middle}",
     ".ft-btn svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}",
-    "[data-ft-theme-btn='auto'] path:last-child{fill:currentColor}",
-    "[data-ft-theme-btn]{display:inline-grid;place-items:center;width:34px;height:34px;padding:0}",
-    "[data-ft-theme-btn] span{display:none}",
+    ".top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin:0 0 4px}.top h1{margin:0;min-width:0;overflow-wrap:anywhere}",
+    ".ft-menu{position:relative;flex:none}.ft-menu>summary{display:inline-flex;align-items:center;gap:6px;min-height:34px;box-sizing:border-box;margin:0;list-style:none;user-select:none}",
+    ".ft-menu>summary::-webkit-details-marker{display:none}.ft-menu>summary svg{width:14px;height:14px}.ft-menu[open]>summary svg{transform:rotate(180deg)}",
+    ".ft-menu-list{position:absolute;right:0;top:calc(100% + 6px);z-index:20;box-sizing:border-box;width:300px;max-width:calc(100vw - 16px);max-height:75vh;overflow:auto;padding:14px;",
+    "border:1px solid var(--g-line);border-radius:12px;background:var(--g-btn);box-shadow:0 12px 34px rgba(0,0,0,.22)}",
+    ".menu-title{margin:0 0 8px;font-size:13px;font-weight:600;color:var(--g-strong)}.menu-text{margin:8px 0 0;font-size:12px;line-height:1.5;color:var(--g-muted)}",
+    ".menu-title:not(:first-child){margin-top:16px}.menu-text+.menu-text{margin-top:4px}",
+    /* One choice out of a few, side by side (choiceGroup). */
+    ".choices{display:inline-flex;flex-wrap:wrap;gap:2px;max-width:100%;box-sizing:border-box;margin:0;padding:3px;border:1px solid var(--g-line);border-radius:12px;background:var(--g-btn)}",
+    ".choice{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:6px;box-sizing:border-box;min-height:32px;padding:5px 12px;border-radius:9px;color:var(--g-text);font-size:13px;font-weight:600;cursor:pointer;user-select:none;transition:background .15s}",
+    ".choice input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:inherit}",
+    ".choice:hover{background:var(--g-count-bg)}.choice:has(:checked){background:var(--g-count-bg);color:var(--g-count)}",
+    ".choice:has(:disabled){opacity:.5;cursor:default;background:none}.choice:has(:focus-visible){outline:2px solid var(--g-link);outline-offset:1px}",
+    ".choice-count{font-size:12px;font-weight:500;color:var(--g-muted);font-variant-numeric:tabular-nums}.choice:has(:checked) .choice-count{color:inherit}",
+    ".ft-menu-list .choices{display:flex}.ft-menu-list .choice{flex:1}",
     ".ft-btn:hover{border-color:var(--g-muted)}",
     "h1 a{margin-left:12px;font-size:14px;color:var(--g-link);text-decoration:none;white-space:nowrap}",
     "h1 a:hover{text-decoration:underline}",
@@ -2231,9 +2246,16 @@
     ".story-lookup .ft-btn:disabled{opacity:.6;cursor:wait}",
     ".info{padding:6px 10px 8px;color:var(--g-muted);font-size:12px;display:flex;justify-content:space-between;gap:8px}",
     ".note{color:var(--g-muted);padding:8px 0}",
-    ".filters{display:flex;flex-wrap:wrap;gap:8px 22px;margin:-12px 0 24px}",
-    ".filter{display:inline-flex;align-items:center;gap:6px;color:var(--g-text);cursor:pointer;user-select:none}",
-    ".filter svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}",
+    /* Stays at the top while scrolling: the filter and the selection of posts to save together. */
+    ".toolbar{position:sticky;top:0;z-index:3;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin:-18px 0 14px;padding:10px 0;background:var(--g-bg)}",
+    ".toolbar .ft-btn{margin-left:0;min-height:34px}.toolbar .ft-btn:disabled{opacity:.5;cursor:default}",
+    ".toolbar .ft-btn.primary{border-color:transparent;background:#0064e0;color:#fff}.toolbar>.ft-btn{margin-left:auto}",
+    ".picking{display:flex;flex:1;flex-wrap:wrap;align-items:center;gap:8px}.picking[hidden]{display:none}.picking-count{flex:1;min-width:120px;color:var(--g-strong);font-weight:600}",
+    "main.selecting .toolbar>:not(.picking){display:none}",
+    ".post,.tile{scroll-margin-top:64px}",
+    ".pick{display:none;width:18px;height:18px;margin:0;accent-color:var(--g-link);cursor:pointer}main.selecting .pick{display:block}",
+    "main.selecting .post{cursor:pointer;-webkit-tap-highlight-color:transparent}main.selecting .post .tile :is(img,video){cursor:pointer}main.selecting .post:has(.pick:checked){box-shadow:0 0 0 2px var(--g-link)}",
+    "main.selecting .post :is(instagram-downloader,.tile-actions){display:none}",
     "main.only-multi .post.single,main.no-reels .post.reel{display:none}",
     /* A video: a play sign over its cover. */
     ".tile.video::after{content:'';position:absolute;left:50%;top:50%;width:52px;height:52px;margin:-26px;border-radius:50%;pointer-events:none;",
@@ -2247,24 +2269,27 @@
     ".post-head{display:flex;align-items:center;gap:8px;min-height:30px;margin:0 2px 8px;font-size:12px;color:var(--g-muted)}",
     ".post-head .date{color:var(--g-strong);font-weight:600;white-space:nowrap}",
     ".post-head .items-count{padding:1px 7px;border-radius:999px;background:var(--g-count-bg);color:var(--g-count);font-weight:600}",
+    ".post-head .pinned{padding:1px 7px;border-radius:999px;box-shadow:inset 0 0 0 1px var(--g-line);white-space:nowrap}",
     ".post-head .spacer{flex:1}",
     ".post-head a{color:var(--g-link);text-decoration:none;white-space:nowrap}",
     ".post-head instagram-downloader{margin-left:0!important}",
     ".post .grid{grid-template-columns:repeat(var(--span,1),minmax(0,1fr));gap:8px}",
     ".post .tile img,.post .tile video{aspect-ratio:4/5!important;object-fit:contain;background:var(--g-media)}",
     ".post .info{display:none}",
+    /* The number of a photo in its post covers the picture, so it waits for the pointer; a touch
+       screen has none, so there it always shows. */
+    "@media(hover:hover) and (pointer:fine){.post.multi .label{opacity:0;transition:opacity .15s}.post.multi .tile:is(:hover,:has(:focus-visible)) .label{opacity:1}}",
     ".titles{min-width:0}",
     ".count{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:70vw}",
     ".post-head,.head{flex-wrap:wrap}.post details{font-size:13px;overflow-wrap:anywhere;margin-top:8px;white-space:pre-wrap}",
-    ".post summary{color:var(--g-link);cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
-    ".filters{gap:8px}.filter{box-sizing:border-box;border:1px solid var(--g-line);border-radius:10px;padding:7px 12px;font-size:13px;font-weight:600;min-height:36px;background:var(--g-btn);transition:background .15s}",
-    ".filter:has(:checked){color:var(--g-count);background:var(--g-multi);border-color:var(--g-multi-line)}.filter input{accent-color:var(--g-link);margin:0}",
-    "summary:focus-visible,.filter:focus-within,.ft-btn:focus-visible{outline:2px solid var(--g-link);outline-offset:2px}",
+    ".post summary{color:var(--g-link);cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.post details[open] .preview{display:none}",
+    "summary:focus-visible,.ft-btn:focus-visible{outline:2px solid var(--g-link);outline-offset:2px}",
     ".tile .tile-actions{display:none}.tile [hidden]{display:none!important}",
     "@media(hover:none),(pointer:coarse){.tile .tile-actions{display:block;position:absolute;bottom:6px;right:6px;width:42px;height:42px;margin:0;color:white;background:#111c;border:0;border-radius:50%;font-size:18px}",
-    ".tile:not(.show-actions) instagram-downloader:not(:has(:focus-visible)){visibility:hidden}.tile.show-actions instagram-downloader{opacity:1}.tile.show-actions .label{display:none}.ft-btn,.filter{min-height:42px}}",
-    "@media(max-width:767px){main{padding:16px 12px 56px}h1,h2{overflow-wrap:anywhere}h1{font-size:20px}.grid{grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:8px}",
+    ".tile:not(.show-actions) instagram-downloader:not(:has(:focus-visible)){visibility:hidden}.tile.show-actions instagram-downloader{opacity:1}.tile.show-actions .label{display:none}.ft-btn,.choice{min-height:42px}}",
+    "@media(max-width:767px){.toolbar .choice{padding:5px 8px;font-size:12px;gap:4px}main{padding:16px 12px 56px}h1,h2{overflow-wrap:anywhere}h1{font-size:20px}.grid{grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:8px}",
     ".story-lookup input{min-width:0;max-width:100%;font-size:16px}.head{gap:8px}.posts{gap:8px}.status{line-height:1.45}}",
+    "@media(max-width:379px){.toolbar .choice-count{display:none}}",
     "@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}",
   ].join("");
 
@@ -2860,13 +2885,71 @@
       profile.textContent = "Profil ↗";
       h1.append(profile);
     }
-    h1.append(ftMakeThemeButton(doc));
+    const top = doc.createElement("div");
+    top.className = "top";
+    top.append(h1, gallerySettings(doc));
+    tab.__igMenuStop?.();
+    tab.__igMenuStop = ftBindMenuClosing(doc);
     const status = doc.createElement("div");
     status.className = "status";
     status.setAttribute("role", "status");
-    main.append(h1, status);
+    main.append(top, status);
     doc.body.append(main);
     return { doc, main, h1, status };
+  }
+
+  /* A row of options of which exactly one is chosen: [[value, text], …]. Returns the row, with
+     choose(value) to set it without calling onChange and setCount(value, n), which shows how many
+     items an option has and turns it off at 0. */
+  function choiceGroup(doc, name, label, options, value, onChange) {
+    const group = doc.createElement("div");
+    group.className = "choices";
+    group.setAttribute("role", "radiogroup");
+    group.setAttribute("aria-label", label);
+    const inputs = new Map();
+    for (const [key, text] of options) {
+      const choice = doc.createElement("label");
+      choice.className = "choice";
+      const input = doc.createElement("input");
+      input.type = "radio";
+      input.name = name;
+      input.value = key;
+      input.checked = key === value;
+      input.addEventListener("change", () => onChange(key));
+      const count = doc.createElement("span");
+      count.className = "choice-count";
+      choice.append(input, text, count);
+      inputs.set(key, { input, count });
+      group.append(choice);
+    }
+    group.choose = key => {
+      inputs.get(key).input.checked = true;
+    };
+    group.setCount = (key, number) => {
+      const { input, count } = inputs.get(key);
+      count.textContent = number;
+      input.disabled = !number;
+    };
+    return group;
+  }
+
+  /* The gallery pages' settings menu: the theme, and how the page is used. */
+  function gallerySettings(doc) {
+    const line = (className, text) => ftElement(doc, "div", className, text);
+    const theme = choiceGroup(doc, "ig-theme", "Tema", [["auto", "Oto"], ["light", "Açık"], ["dark", "Koyu"]],
+      ftGetThemeMode(), mode => {
+        ftSetThemeMode(mode);
+        ftApplyTheme(doc);
+      });
+    theme.dataset.themeChoice = "";
+    return ftMakeMenu(doc, [
+      line("menu-title", "Tema"), theme, line("menu-text", "Oto, Instagram'ın temasını izler."),
+      line("menu-title", "Kullanım"),
+      line("menu-text", "Büyütmek veya oynatmak için tıkla."),
+      line("menu-text", "← → fotoğraf ve videolar, ↑ ↓ gönderiler veya öne çıkanlar arasında gezer."),
+      line("menu-text", "Boşluk oynatır veya duraklatır, S indirir, Esc kapatır."),
+      line("menu-text", "İndirme düğmesi üzerine gelince, dokunmatik ekranda ••• ile görünür."),
+    ], "Ayarlar");
   }
 
   /* A section of a gallery: a heading that stays at the top while scrolling (an optional round
@@ -2897,21 +2980,30 @@
     return { section, head, title: heading, count, grid };
   }
 
+  /* Saves these tiles one after another; one that fails doesn't stop the rest. onStep(n) is called
+     before the nth and may return false to stop there. Returns the tiles that failed. */
+  async function saveTiles(tab, tiles, onStep = null) {
+    const failed = [];
+    for (const [index, tile] of tiles.entries()) {
+      if (tab.closed || onStep?.(index + 1) === false) break;
+      try {
+        await tile.save();
+      } catch (error) {
+        console.error("[Instagram Downloader]", error);
+        failed.push(tile);
+      }
+      await waitIn(tab, 400);
+    }
+    return failed;
+  }
+
   /* A button in a section's heading that downloads every tile of the section, one after another;
      one that fails doesn't stop the rest. */
-  function addDownloadAll(tab, entry, label, barClass = "tab") {
-    const host = makeHost(tab, PILL_CSS, [[barClass, [["download", label, async () => {
+  function addDownloadAll(tab, entry, label) {
+    const host = makeHost(tab, PILL_CSS, [["tab heading", [["download", label, async () => {
       const all = [...entry.grid.querySelectorAll(".tile")];
-      let failed = 0;
-      for (const tile of all) {
-        try {
-          await tile.save();
-        } catch (error) {
-          failed++;
-        }
-        await waitIn(tab, 400);
-      }
-      if (failed) throw new Error(all.length + " dosyadan " + failed + " tanesi indirilemedi.");
+      const failed = await saveTiles(tab, all);
+      if (failed.length) throw new Error(all.length + " dosyadan " + failed.length + " tanesi indirilemedi.");
     }]]]]);
     host.style.marginLeft = "auto";
     entry.head.append(host);
@@ -3041,7 +3133,7 @@
     }
     delete main.dataset.loading;
     status.textContent = sections.length + " öne çıkan · " + stories +
-      " hikâye. Büyütmek veya oynatmak için tıkla, ok tuşlarıyla gezin; indirmek için üzerine gel veya dokunmatik ekranda ••• düğmesini kullan.";
+      " hikâye";
   }
 
   /* Fills a highlight's section with its stories and a button that downloads them all. Returns
@@ -3486,8 +3578,7 @@
     }
 
     delete main.dataset.loading;
-    status.textContent = items.length +
-      " aktif hikâye · Gizli izleme · Büyütmek veya oynatmak için tıkla, ok tuşlarıyla gezin; indirmek için üzerine gel veya dokunmatik ekranda ••• düğmesini kullan.";
+    status.textContent = items.length + " aktif hikâye · Gizli izleme";
   }
 
   /* ---------- All posts in one tab ---------- */
@@ -3639,7 +3730,7 @@
   /* Opens a tab with the profile's posts, newest first (pinned posts first, as on the profile): a
      section per post with every one of its photos and videos at full resolution, so a
      multi-photo post shows all its photos side by side. Reels that are only on the Reels tab are
-     among them. More posts load as the tab is scrolled down; switches hide Reels and posts with a
+     among them. More posts load as the tab is scrolled down; a filter hides Reels or posts with a
      single photo or video. kind "reels": the Reels tab alone. */
   function openAllPosts(kind = "posts") {
     const username = profileOfPage();
@@ -3654,55 +3745,136 @@
     showAllPosts(tab, username, kind).catch(error => reportInTab(tab, error, "Gönderiler yüklenemedi."));
   }
 
+  /* Choosing several posts and saving them together, in the toolbar of the posts page: a button
+     that starts it, and what replaces the rest of the toolbar meanwhile. While choosing, a click
+     anywhere on a card chooses it instead of opening the viewer. Cards that couldn't be saved
+     stay chosen, so pressing the button again tries them once more. */
+  function postPicker(tab, main, list) {
+    const doc = tab.document;
+    let saving = false;
+    let stopped = false;
+    const picks = () => [...list.querySelectorAll(".pick:checked")];
+    const tilesOf = pick => [...pick.closest(".post").querySelectorAll(".tile")];
+    const panel = ftElement(doc, "div", "picking");
+    const count = ftElement(doc, "span", "picking-count");
+    count.setAttribute("role", "status");
+    const refresh = () => {
+      const chosen = picks();
+      const files = chosen.reduce((sum, pick) => sum + tilesOf(pick).length, 0);
+      count.textContent = chosen.length ? chosen.length + " gönderi · " + files + " dosya" : "İndirilecek gönderileri seç";
+      save.disabled = !chosen.length;
+    };
+    const setPicking = on => {
+      main.classList.toggle("selecting", on);
+      /* The viewer, which uses the same place for its keys, can't be open meanwhile. */
+      catchKeys(tab);
+      keyHandlers.set(tab, on ? event => {
+        if (event.key === "Escape" && !event.repeat && !saving && !doc.querySelector(".ft-menu[open]")) setPicking(false);
+      } : null);
+      panel.hidden = !on;
+      for (const pick of picks()) pick.checked = false;
+      refresh();
+      (on ? cancel : start).focus({ preventScroll: true });
+    };
+    const start = ftButton(doc, "Seç", () => setPicking(true), "ft-btn");
+    start.title = "Birden fazla gönderi seçip birlikte indir";
+    const save = ftButton(doc, "İndir", async () => {
+      if (saving) return;
+      const chosen = picks();
+      const tiles = chosen.flatMap(tilesOf);
+      saving = true;
+      stopped = false;
+      doc.querySelector("[data-instagram-downloader-error]")?.remove();
+      save.disabled = true;
+      cancel.textContent = "Durdur";
+      for (const pick of list.querySelectorAll(".pick")) pick.disabled = true;
+      let reached = 0;
+      const failed = await saveTiles(tab, tiles, number => {
+        if (stopped) return false;
+        reached = number;
+        count.textContent = "İndiriliyor " + number + "/" + tiles.length + "…";
+      });
+      if (tab.closed) return;
+      saving = false;
+      cancel.textContent = "Vazgeç";
+      for (const pick of list.querySelectorAll(".pick")) pick.disabled = false;
+      const left = new Set([...failed, ...tiles.slice(reached)]);
+      for (const pick of chosen) pick.checked = tilesOf(pick).some(tile => left.has(tile));
+      if (left.size) refresh();
+      else setPicking(false);
+      if (failed.length) showError(tab, tiles.length + " dosyadan " + failed.length + " tanesi indirilemedi. Eksik kalan gönderiler seçili duruyor.");
+    }, "ft-btn primary");
+    const cancel = ftButton(doc, "Vazgeç", () => {
+      if (saving) {
+        stopped = true;
+        count.textContent = "Durduruluyor…";
+      } else setPicking(false);
+    }, "ft-btn");
+    panel.append(count, save, cancel);
+    panel.hidden = true;
+    list.addEventListener("click", event => {
+      if (!main.classList.contains("selecting") || event.target.closest("a, details, .pick")) return;
+      const pick = event.target.closest(".post")?.querySelector(".pick");
+      if (!pick) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (saving) return;
+      pick.checked = !pick.checked;
+      refresh();
+    }, true);
+    list.addEventListener("change", refresh);
+    return [start, panel];
+  }
+
   async function showAllPosts(tab, username, kind = "posts") {
     const base = await fileBase(username, null);
     if (tab.closed) return;
     const onlyReels = kind === "reels";
     const { doc, main, status } = galleryPage(tab, username, base, onlyReels ? "Reels" : "Gönderiler");
 
-    const filters = doc.createElement("div");
-    filters.className = "filters";
-    const addFilter = (text, iconName, checked, apply) => {
-      const filter = doc.createElement("label");
-      filter.className = "filter";
-      const box = doc.createElement("input");
-      box.type = "checkbox";
-      box.checked = checked;
-      box.addEventListener("change", () => apply(box.checked));
-      filter.append(box, ...(iconName ? [icon(doc, iconName)] : []), doc.createTextNode(text));
-      filters.append(filter);
-      resets.push(() => {
-        box.checked = checked;
-        apply(checked);
-      });
+    /* One choice, not two switches: a Reel never has several photos, so hiding Reels would do
+       nothing while only multi-photo posts are shown. */
+    const applyFilter = value => {
+      /* The first card in sight that stays shown keeps its place on the screen. */
+      const hides = value === "no-reels" ? ".reel" : value === "only-multi" ? ".single" : ".none";
+      const top = toolbar.getBoundingClientRect().bottom;
+      const scrolled = list.getBoundingClientRect().top < top;
+      const anchor = scrolled && [...list.children].find(card => !card.matches(hides) && card.getBoundingClientRect().bottom > top);
+      const before = anchor && anchor.getBoundingClientRect().top;
+      main.classList.toggle("no-reels", value === "no-reels");
+      main.classList.toggle("only-multi", value === "only-multi");
+      layoutPosts(list);
+      checkFilters();
+      if (anchor) tab.scrollBy(0, anchor.getBoundingClientRect().top - before);
+      else if (scrolled) list.scrollIntoView();
     };
-    /* Shown while posts are loaded but the filters hide every one of them. */
-    const resets = [];
+    const filter = choiceGroup(doc, "ig-posts", "Gösterilecek gönderiler",
+      [["all", "Tümü"], ["no-reels", "Reels hariç"], ["only-multi", "Yalnızca çoklu"]], "all", applyFilter);
+    const showCounts = () => {
+      filter.setCount("all", posts);
+      /* Without Reels it would be the same as "Tümü". */
+      filter.setCount("no-reels", reels ? posts - reels : 0);
+      filter.setCount("only-multi", multi);
+    };
+    /* Shown while posts are loaded but the filter hides every one of them. */
     const nothing = doc.createElement("div");
     nothing.className = "note";
     nothing.hidden = true;
-    nothing.append("Yüklenen gönderilerin hiçbiri seçili filtrelere uymuyor. ", ftButton(doc, "Filtreleri kaldır", () => {
-      for (const reset of resets) reset();
-      filters.querySelector("input").focus();
+    nothing.append("Yüklenen gönderilerin hiçbiri seçili filtreye uymuyor. ", ftButton(doc, "Tümünü göster", () => {
+      filter.choose("all");
+      applyFilter("all");
+      filter.querySelector("input").focus();
     }, "ft-btn"));
     const checkFilters = () => {
       const shown = ".post" + (main.classList.contains("no-reels") ? ":not(.reel)" : "") + (main.classList.contains("only-multi") ? ".multi" : "");
       nothing.hidden = !list.children.length || !!list.querySelector(shown);
     };
-    if (!onlyReels) {
-      addFilter("Reels'leri göster", "reels", true, on => {
-        main.classList.toggle("no-reels", !on);
-        checkFilters();
-      });
-      addFilter("Yalnızca çoklu gönderiler", null, false, on => {
-        main.classList.toggle("only-multi", on);
-        checkFilters();
-      });
-      status.after(filters);
-    }
     const list = doc.createElement("div");
     list.className = "posts";
-    main.append(list, nothing);
+    const toolbar = doc.createElement("div");
+    toolbar.className = "toolbar";
+    toolbar.append(...(onlyReels ? [] : [filter]), ...postPicker(tab, main, list));
+    main.append(toolbar, list, nothing);
     tab.addEventListener("resize", () => layoutPosts(list));
     const end = doc.createElement("div");
     end.className = "note";
@@ -3717,9 +3889,7 @@
     let multi = 0;
     let reels = 0;
     const showStatus = () => {
-      status.textContent = (onlyReels ? posts + " Reels yüklendi."
-        : posts + " gönderi yüklendi; " + reels + " tanesi Reels, " + multi + " tanesinde birden fazla fotoğraf veya video var.") +
-        (onlyReels ? " Oynatmak için tıkla, ok tuşlarıyla gezin;" : " Büyütmek veya oynatmak için tıkla, ok tuşlarıyla gezin;") + " indirmek için üzerine gel veya dokunmatik ekranda ••• düğmesini kullan." +
+      status.textContent = posts + (onlyReels ? " Reels yüklendi." : " gönderi yüklendi.") +
         (source.reelsError ? " Reels sekmesi okunamadı, yalnızca orada duran Reels'ler eksik olabilir: " + source.reelsError.message : "");
     };
     let recoveringReels = false;
@@ -3747,7 +3917,7 @@
           }
           posts++;
           if (node.product_type === "clips") reels++;
-          if (addPostCard(tab, list, node, base) > 1) multi++;
+          if (addPostCard(tab, list, node, base, onlyReels) > 1) multi++;
           if (recoveringReels) {
             const card = list.lastElementChild;
             const next = [...list.children].find(el => !el.dataset.pinned && Number(el.dataset.taken) < postTime(node));
@@ -3755,6 +3925,7 @@
           }
         }
         layoutPosts(list);
+        showCounts();
         checkFilters();
         if (failure) {
           delete main.dataset.loading;
@@ -3788,8 +3959,9 @@
 
   /* A post's card: one line with its date, how many photos and videos it has, a link to it and
      a button that downloads them all (the caption shows on hover), then each photo and video.
-     Returns the number of photos and videos. */
-  function addPostCard(tab, parent, node, base) {
+     Returns the number of photos and videos. onlyReels: on the page of the Reels tab, which has
+     its own pinned items. */
+  function addPostCard(tab, parent, node, base, onlyReels = false) {
     const doc = tab.document;
     const items = node.carousel_media?.length ? node.carousel_media : [node];
     const time = postTime(node);
@@ -3805,6 +3977,12 @@
     const head = doc.createElement("div");
     head.className = "post-head";
     if (caption) head.title = caption;
+    /* Shown only while posts are being chosen (postPicker). */
+    const pick = doc.createElement("input");
+    pick.type = "checkbox";
+    pick.className = "pick";
+    pick.setAttribute("aria-label", (taken ? taken.toLocaleDateString("tr-TR") + " tarihli gönderiyi" : "Gönderiyi") + " seç");
+    head.append(pick);
     const date = doc.createElement("span");
     date.className = "date";
     date.textContent = taken ? taken.toLocaleDateString("tr-TR") : "Gönderi";
@@ -3816,6 +3994,12 @@
       count.textContent = items.length;
       count.title = items.length + " fotoğraf ve video";
       head.append(count);
+    }
+    /* Pinned posts come first whatever their date; without a word on it the order looks wrong. */
+    if ((onlyReels ? node.clips_tab_pinned_user_ids : node.timeline_pinned_user_ids)?.length) {
+      const pinned = ftElement(doc, "span", "pinned", "Sabit");
+      pinned.title = "Profilde başa sabitlenmiş";
+      head.append(pinned);
     }
     const spacer = doc.createElement("span");
     spacer.className = "spacer";
@@ -3836,7 +4020,7 @@
       if (!value) return;
       const captionBox = doc.createElement("details");
       const summary = doc.createElement("summary");
-      summary.textContent = "Açıklama · " + value.slice(0, 60);
+      summary.append("Açıklama", ftElement(doc, "span", "preview", " · " + value.slice(0, 300).replace(/\s+/g, " ")));
       captionBox.append(summary, value);
       card.append(captionBox);
     };
@@ -3874,7 +4058,7 @@
       grid.append(mediaTile(tab, tileMedia, name, label, { withCover: true }));
     });
     /* A post with one item has its download button on it. */
-    if (items.length > 1) addDownloadAll(tab, { head, grid }, "Bu gönderinin tüm fotoğraf ve videolarını indir", "tab small");
+    if (items.length > 1) addDownloadAll(tab, { head, grid }, "Bu gönderinin tüm fotoğraf ve videolarını indir");
     return items.length;
   }
 
@@ -3884,7 +4068,9 @@
     const style = list.ownerDocument.defaultView.getComputedStyle(list);
     const gap = parseFloat(style.columnGap) || 0;
     const cell = parseFloat(style.getPropertyValue("--cell")) || 190;
-    const columns = Math.max(1, Math.floor((list.clientWidth + gap) / (cell + gap)));
+    let columns = Math.max(1, Math.floor((list.clientWidth + gap) / (cell + gap)));
+    /* With only multi-photo posts shown, no single one fills the column that posts of two leave. */
+    if (columns > 2 && columns % 2 && list.closest(".only-multi")) columns--;
     list.style.setProperty("--columns", columns);
     for (const card of list.children) {
       const span = Math.min(columns, Number(card.dataset.count) || 1);
@@ -9649,6 +9835,7 @@
       const { mode, effective } = ftApplyTheme(tab.document);
       const btn = tab.document.querySelector("[data-ft-theme-btn]");
       if (btn) ftShowThemeMode(tab.document, btn, mode, effective);
+      tab.document.querySelector("[data-theme-choice]")?.choose(mode);
     };
     const onStorage = event => {
       if (event.key === FT_IG_THEME_KEY || event.key === FT_THEME_MODE_KEY) sync();
