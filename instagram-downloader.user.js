@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Instagram Downloader
-// @version      1.5.1
+// @version      1.5.2
 // @description  Instagram’da fotoğraf, video, hikâye ve profil fotoğrafı indirme düğmeleri ve takip takibi.
 // @match        https://www.instagram.com/*
 // @grant        GM_getValue
@@ -294,6 +294,7 @@
     ({ "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/heic": "heic" })[type] || "jpg";
 
   const isStoryPage = () => /^\/stories\//.test(location.pathname);
+  const isMessagesPage = () => /^\/direct\//.test(location.pathname);
 
   /* Whether a media object is a story (only stories get a first frame button): it is marked
      "story", has a time it expires at, or its picture links to a story. Reels never are. */
@@ -1041,6 +1042,9 @@
     /* --dx, --dy, --dr and --db move a hover-only bar into the visible part of media that is
        partly off screen or cut off (set by startButtons). */
     ".bar.post{left:calc(10px + var(--dx,0px));top:calc(10px + var(--dy,0px))}",
+    /* In messages: bottom right. The owner's name is at the top of a shared card and the Reels
+       icon at its bottom left. */
+    ".bar.post.message{left:auto;top:auto;right:calc(10px + var(--dr,0px));bottom:calc(10px + var(--db,0px))}",
     /* Bars over tiles, messages and the profile picture show only while the pointer is over the
        media (data-hover, set by startButtons) or a button has keyboard focus. */
     ":host([data-hover-only]) .bar{opacity:0;pointer-events:none;transition:opacity .15s}",
@@ -5034,6 +5038,7 @@
   /* Secret stories sit below profile pictures and above home circles. Highlight covers
      keep their bottom button, and side previews keep theirs inside the card. */
   function buildFloatingHost(media, kind, link, username) {
+    const post = isMessagesPage() ? "post message" : "post";
     const bars = kind === "avatar"
       ? [
         ["avatar-left", [["open", "Yeni sekmede aç", () => openAvatar(media)]]],
@@ -5045,7 +5050,7 @@
         }]]],
       ]
       : kind === "reelTile"
-        ? [["post", [
+        ? [[post, [
           ["open", "Yeni sekmede aç", () => openReelTile(media)],
           ["cover", "Kapağı indir", () => downloadReelTileCover(media)],
           ["download", "Videoyu indir", () => downloadReelTile(media), {
@@ -5067,7 +5072,7 @@
         ? [["stealth-top story-circle", [["stealth", username + " hikâyelerini gizli izle (yeni sekmede aç)", () => openSecretStories(username)]]]]
         : kind === "storyPreview"
         ? [["story-preview", [["stealth", username + " hikâyelerini gizli izle (yeni sekmede aç)", () => openPreviewStory(media, username)]]]]
-        : [[kind.startsWith("story") ? "story column" : "post", mediaButtons(media, kind)]];
+        : [[kind.startsWith("story") ? "story column" : post, mediaButtons(media, kind)]];
     const host = makeHost(window, PILL_CSS, bars);
     isolateEvents(host);
     const bar = host.shadowRoot.querySelector(".bar");
