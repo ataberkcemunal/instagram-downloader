@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Instagram Downloader
-// @version      1.5.2
+// @version      1.5.3
 // @description  Instagram’da fotoğraf, video, hikâye ve profil fotoğrafı indirme düğmeleri ve takip takibi.
 // @match        https://www.instagram.com/*
 // @grant        GM_getValue
@@ -1196,6 +1196,7 @@
       showError(from, POPUPS_BLOCKED);
       return null;
     }
+    catchKeys(tab);
     showLoading(tab);
     return tab;
   }
@@ -1212,6 +1213,17 @@
     tab.document.body.textContent = "Yükleniyor…";
   }
 
+  /* What a page or tab of ours does with a key, called before anything else sees it. Extensions
+     that enlarge pictures under the pointer (PhotoShow) keep Esc to themselves while it is over
+     one, with a listener on the window added as the page finishes loading. Listeners there run in
+     the order they were added, so ours is added as soon as the page starts or the tab opens. */
+  const keyHandlers = new WeakMap();
+  function catchKeys(tab) {
+    if (keyHandlers.has(tab)) return;
+    keyHandlers.set(tab, null);
+    tab.addEventListener("keydown", event => keyHandlers.get(tab)?.(event), true);
+  }
+
   /* Runs the handler when a plain letter key is pressed (no Command, Ctrl or Alt), once however
      long it is held. */
   function onKey(doc, letter, handler) {
@@ -1225,9 +1237,12 @@
 
   /* Esc goes back from a photo's or video's own tab: closing it shows the one it was opened from.
      In full screen the browser leaves full screen first. */
-  const closeOnEscape = tab => onKey(tab.document, "escape", () => {
-    if (!tab.document.fullscreenElement) tab.close();
-  });
+  function closeOnEscape(tab) {
+    catchKeys(tab);
+    keyHandlers.set(tab, event => {
+      if (event.key === "Escape" && !event.metaKey && !event.ctrlKey && !event.altKey && !tab.document.fullscreenElement) tab.close();
+    });
+  }
 
   /* Saves a blob from a window. The file is fetched first so the given name applies: a link to
      another site's address ignores the download name. */
@@ -2695,7 +2710,8 @@
       event.preventDefault();
       event.stopPropagation();
     };
-    tab.addEventListener("keydown", onKeyDown, true);
+    catchKeys(tab);
+    keyHandlers.set(tab, onKeyDown);
 
     /* A click on a button leaves the focus where it was, so Space still plays the video. */
     viewer.addEventListener("mousedown", event => {
@@ -2724,7 +2740,7 @@
       if (!viewer.isConnected) return;
       stopVideo();
       observer.disconnect();
-      tab.removeEventListener("keydown", onKeyDown, true);
+      keyHandlers.set(tab, null);
       tab.removeEventListener("resize", onResize);
       viewer.close();
       viewer.remove();
@@ -12195,7 +12211,9 @@
       startNow();
       return;
     }
-    const uncover = galleryOfPage() ? coverPage() : null;
+    const gallery = galleryOfPage();
+    if (gallery) catchKeys(window);
+    const uncover = gallery ? coverPage() : null;
     document.addEventListener("DOMContentLoaded", () => setTimeout(() => {
       try {
         startNow();
