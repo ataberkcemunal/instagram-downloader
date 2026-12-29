@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Instagram Downloader
-// @version      1.5.0
+// @version      1.5.1
 // @description  Instagram’da fotoğraf, video, hikâye ve profil fotoğrafı indirme düğmeleri ve takip takibi.
 // @match        https://www.instagram.com/*
 // @grant        GM_getValue
@@ -2432,6 +2432,19 @@
     return last < 0 ? -1 : groups.indexOf(groups[last]);
   }
 
+  /* The tiles in the order they are seen: row by row, left to right, each post's own together. The
+     posts' dense grid moves small cards up into gaps, so the page's own order can differ. */
+  function tilesAsSeen(tiles, groupOf) {
+    const boxes = new Map();
+    for (const tile of tiles) {
+      const group = groupOf(tile);
+      if (!boxes.has(group)) boxes.set(group, group.getBoundingClientRect());
+    }
+    const boxOf = tile => boxes.get(groupOf(tile));
+    return [...tiles].sort((a, b) =>
+      Math.round(boxOf(a).top) - Math.round(boxOf(b).top) || boxOf(a).left - boxOf(b).left);
+  }
+
   const VIEWER_KEYS = { ArrowRight: "next", ArrowLeft: "previous", ArrowDown: "nextGroup", ArrowUp: "previousGroup" };
 
   function updateViewerLink(link, media) {
@@ -2518,10 +2531,16 @@
     const groupOf = item => item.closest("article, section");
     let tiles, groups;
     const indexTiles = () => {
-      tiles = [...main.querySelectorAll(".tile")].filter(item => item.getClientRects().length);
+      tiles = tilesAsSeen([...main.querySelectorAll(".tile")].filter(item => item.getClientRects().length), groupOf);
       groups = tiles.map(groupOf);
     };
     indexTiles();
+    /* Another width lays the posts out anew; the gallery's own listener, added earlier, runs first. */
+    const onResize = () => {
+      indexTiles();
+      update();
+    };
+    tab.addEventListener("resize", onResize);
     const targetOf = move => tiles[viewerTarget(groups, tiles.indexOf(tile), move)] || null;
     const say = message => {
       note.textContent = message;
@@ -2702,6 +2721,7 @@
       stopVideo();
       observer.disconnect();
       tab.removeEventListener("keydown", onKeyDown, true);
+      tab.removeEventListener("resize", onResize);
       viewer.close();
       viewer.remove();
       tile.scrollIntoView({ block: "nearest" });
