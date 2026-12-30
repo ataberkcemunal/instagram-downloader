@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         Instagram Downloader
-// @version      1.6.0
+// @version      1.6.1
 // @description  Instagram’da fotoğraf, video, hikâye ve profil fotoğrafı indirme düğmeleri ve takip takibi.
+// @icon         data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2048%2048'%3E%3Crect%20width='48'%20height='48'%20rx='13'%20fill='%23d62976'/%3E%3Cg%20fill='none'%20stroke='%23fff'%20stroke-width='3.4'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M24%2010v18M16.5%2021l7.5%207.5%207.5-7.5'/%3E%3Cpath%20stroke='%23feda75'%20d='M11.5%2030v2.5a5.5%205.5%200%200%200%205.5%205.5h14a5.5%205.5%200%200%200%205.5-5.5V30'/%3E%3C/g%3E%3C/svg%3E
 // @match        https://www.instagram.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -1282,6 +1283,24 @@
 
   const extensionFromUrl = url => (pathOf(url)?.match(/\.(jpe?g|png|webp|gif|heic)$/i)?.[1] || "jpg").toLowerCase().replace("jpeg", "jpg");
 
+  /* The photo of the viewer, drawn on a canvas. Extensions that enlarge the picture under the
+     pointer (PhotoShow) keep Esc to themselves while it is over an <img>, and can be listening
+     before this script; they leave a canvas alone. The image stays inside it, unseen, for its
+     load and error events. */
+  function photoCanvas(image) {
+    const canvas = image.ownerDocument.createElement("canvas");
+    canvas.width = canvas.height = 0;
+    canvas.setAttribute("role", "img");
+    canvas.setAttribute("aria-label", image.alt);
+    canvas.append(image);
+    image.addEventListener("load", () => {
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      canvas.getContext("2d").drawImage(image, 0, 0);
+    });
+    return canvas;
+  }
+
   /* Click: zooms to full size (twice the size for small photos), or fits the photo again. Wheel or
      trackpad pinch: zooms in and out, down to the fitted size. Both keep the point under the
      pointer in place. A zoomed photo is moved by dragging it. box: the flex container holding the
@@ -1292,6 +1311,8 @@
     return Math.exp(-Math.max(-120, Math.min(120, pixels)) * (event.ctrlKey ? 0.01 : 0.002));
   };
   function makeZoomable(image, box, scroller, fitStyle) {
+    /* A canvas has the photo's own size as its width. */
+    const fullWidth = () => image.naturalWidth ?? image.width;
     /* The width when fitted; 0 while it is fitted. */
     let fitWidth = 0;
     let drag = null;
@@ -1322,16 +1343,16 @@
         return;
       }
       if (fitWidth) fit();
-      else zoomTo(Math.max(image.naturalWidth, image.getBoundingClientRect().width * 2), event);
+      else zoomTo(Math.max(fullWidth(), image.getBoundingClientRect().width * 2), event);
     });
     image.addEventListener("wheel", event => {
       /* Sideways scrolling still moves a zoomed photo. */
       if (!event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
       event.preventDefault();
       const now = image.getBoundingClientRect().width;
-      if (!now || !image.naturalWidth) return;
+      if (!now || !fullWidth()) return;
       const smallest = fitWidth || now;
-      const width = Math.min(now * zoomFactor(event), Math.max(image.naturalWidth, smallest) * 4);
+      const width = Math.min(now * zoomFactor(event), Math.max(fullWidth(), smallest) * 4);
       if (width > smallest * 1.01) zoomTo(width, event);
       else if (fitWidth) fit();
     }, { passive: false });
@@ -2447,7 +2468,7 @@
     ".viewer-head a:hover{text-decoration:underline}",
     ".viewer [hidden]{display:none!important}",
     ".viewer-stage{grid-area:2/1;display:flex;align-items:center;justify-content:center;min-height:0;overflow:auto;overscroll-behavior:contain}",
-    ".viewer-stage img,.viewer-stage video{display:block;max-width:100%;max-height:100%;object-fit:contain}",
+    ".viewer-stage canvas,.viewer-stage video{display:block;max-width:100%;max-height:100%;object-fit:contain}",
     ".viewer-foot{display:flex;justify-content:center;min-height:40px;padding:12px}",
     ".viewer button{all:unset;box-sizing:border-box;flex:none;display:grid;place-items:center;width:34px;height:34px;border-radius:50%;color:#fff;cursor:pointer}",
     ".viewer button:hover{background:rgba(255,255,255,.16)}",
@@ -2667,10 +2688,14 @@
       else {
         const image = doc.createElement("img");
         image.alt = view.media.alt || view.media.details?.text || view.label || "Galeri fotoğrafı";
+        image.addEventListener("error", () => {
+          if (image.isConnected) say("Bu fotoğraf yüklenemedi.");
+        });
+        const photo = photoCanvas(image);
         image.src = view.media.image;
-        image.style.cssText = "cursor:zoom-in";
-        makeZoomable(image, stage, stage, "cursor:zoom-in");
-        stage.replaceChildren(image);
+        photo.style.cssText = "cursor:zoom-in";
+        makeZoomable(photo, stage, stage, "cursor:zoom-in");
+        stage.replaceChildren(photo);
       }
       const hadFocus = foot.contains(doc.activeElement);
       const host = makeHost(tab, PILL_CSS, [["tab", view.buttons]]);
