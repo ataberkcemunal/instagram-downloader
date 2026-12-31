@@ -3,6 +3,12 @@
 A userscript that adds download buttons to Instagram: photos, videos, Reels, stories,
 highlights and profile pictures, at the best quality available to your browser.
 
+<p align="center">
+  <img src="assets/preview.png" width="100%" alt="instagram download history with sample posts and search">
+</p>
+
+**Download history.** Search saved media by account or caption. The panel shown here uses fictional accounts and sample artwork.
+
 ## Download media
 
 - **Download** next to Save on posts, in the right-hand column on Reels, beside the controls on
