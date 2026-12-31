@@ -4,10 +4,13 @@ A userscript that adds download buttons to Instagram: photos, videos, Reels, sto
 highlights and profile pictures, at the best quality available to your browser.
 
 <p align="center">
-  <img src="assets/preview.png" width="100%" alt="instagram download history with sample posts and search">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/instagram-buttons-dark.webp">
+    <img src="assets/instagram-buttons-light.webp" width="100%" alt="Instagram Downloader buttons on a profile and carousel post, showing carousel download options, live follower count deltas, All Highlights circle, and All Posts buttons">
+  </picture>
 </p>
 
-**Download history.** Search saved media by account or caption. The panel shown here uses fictional accounts and sample artwork.
+**On Instagram.** Direct open and download buttons next to Save (with single-slide or full-carousel options), live follower count deltas, an All Highlights circle, and one-click All Posts and Reels galleries. Shown with a fictional profile and synthetic sample photography.
 
 ## Download media
 
@@ -24,6 +27,13 @@ highlights and profile pictures, at the best quality available to your browser.
   the video and, for a story, `F` saves the first frame.
 
 ## Browse a profile
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/profile-gallery-dark.webp">
+    <img src="assets/profile-gallery-light.webp" width="100%" alt="Profile gallery displaying carousel posts side by side with multi-post selection enabled for bulk download">
+  </picture>
+</p>
 
 - **All posts**: the round ↗ button beside the profile's Posts tab opens every post in a new
   tab, each with all of its photos and videos (multi-photo posts side by side). More load as you
@@ -43,6 +53,13 @@ highlights and profile pictures, at the best quality available to your browser.
   and a short usage guide.
 
 ## View stories in a separate tab
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/story-viewer-dark.webp">
+    <img src="assets/story-viewer-light.webp" width="100%" alt="Standalone story viewer displaying active stories with timestamps, Close Friends badge, and download all control">
+  </picture>
+</p>
 
 To hide the icons on profiles, home story circles and side previews, uncheck **Gizli izleme simgelerini göster** in Tampermonkey.
 The setting is on by default and saved across visits. Download buttons and the menu command remain available.
@@ -74,6 +91,13 @@ story or all of them, or save the first frame of a video.
   file stays where it is. Choose **Geri al** within six seconds to restore the entry.
 
 ## Follow and follower tracker (Takip Takibi)
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/follower-tracker-dark.png">
+    <img src="assets/follower-tracker-light.png" width="100%" alt="Follower Tracker comparing two snapshots with follower deltas, mutual break alerts, unfollowers, and verified/private/5k+ filters">
+  </picture>
+</p>
 
 Click the round button beside a profile's
 following/follower counts (or choose **Takip Takibi** / **Takip Takibi (Tüm Profiller)** in
