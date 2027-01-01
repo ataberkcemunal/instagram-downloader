@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Instagram Downloader
-// @version      1.6.1
+// @version      1.7.0
 // @description  Instagram’da fotoğraf, video, hikâye ve profil fotoğrafı indirme düğmeleri ve takip takibi.
 // @icon         data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2048%2048'%3E%3Crect%20width='48'%20height='48'%20rx='13'%20fill='%23d62976'/%3E%3Cg%20fill='none'%20stroke='%23fff'%20stroke-width='3.4'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M24%2010v18M16.5%2021l7.5%207.5%207.5-7.5'/%3E%3Cpath%20stroke='%23feda75'%20d='M11.5%2030v2.5a5.5%205.5%200%200%200%205.5%205.5h14a5.5%205.5%200%200%200%205.5-5.5V30'/%3E%3C/g%3E%3C/svg%3E
 // @match        https://www.instagram.com/*
@@ -54,7 +54,9 @@
  *                and following snapshots per profile, compares any two snapshots across all
  *                12 relationship transitions (including new non-followers-back, mutual breaks,
  *                username changes and reappearances), and exports JSON backups and CSV lists.
- *                The profile's counts show how much they changed since the last record.
+ *                Opening any profile saves its follower and following counts in a history list
+ *                and shows how much they changed (+/-) on the next visit; all saved records can
+ *                be browsed in the Profil Sayıları tab.
  *
  * As a bookmarklet, each click turns the toolbars on or off. As a userscript (AUTO_START),
  * they appear on their own when Instagram loads.
@@ -2827,8 +2829,8 @@
     if (!window.open(GALLERY_PAGE + path, "_blank")) showError(window, POPUPS_BLOCKED);
   }
 
-  /* The gallery or tracker this tab's address asks for: { kind: "posts" | "reels" | "highlights" | "stories" | "follows",
-     username }, or null. */
+  /* The gallery or tracker this tab's address asks for:
+     { kind: "posts" | "reels" | "highlights" | "stories" | "follows" | "counts", username }, or null. */
   function galleryOfPage() {
     if (!onGalleryPath()) return null;
     const full = location.hash;
@@ -2838,6 +2840,8 @@
     if (storiesMatch) return { kind: "stories", username: storiesMatch[1] || null };
     const followsMatch = full.match(/^#instagram-downloader\/follows(?:\/(id:\d+|[A-Za-z0-9._]+))?\/?$/);
     if (followsMatch) return { kind: "follows", username: followsMatch[1] || null };
+    const countsMatch = full.match(/^#instagram-downloader\/counts(?:\/(id:\d+|[A-Za-z0-9._]+))?\/?$/);
+    if (countsMatch) return { kind: "counts", username: countsMatch[1] || null };
     return null;
   }
 
@@ -2857,6 +2861,17 @@
         });
       }
       showFollowTracker(window, username);
+      return;
+    }
+    if (kind === "counts") {
+      if (!window.__pcHashBound) {
+        window.__pcHashBound = true;
+        window.addEventListener("hashchange", () => {
+          const next = galleryOfPage();
+          if (next?.kind === "counts") showProfileCounts(window, next.username);
+        });
+      }
+      showProfileCounts(window, username);
       return;
     }
     if (kind === "stories") {
@@ -4186,12 +4201,16 @@
   /* What Instagram says about a profile (its id, whether it is private...), asked once per
      profile; null if it doesn't answer. A failed answer isn't kept, so it is asked again later. */
   const profileInfos = new Map();
+  const profileInfoResolved = new Map();
   function profileInfo(username) {
+    const key = username.toLowerCase();
     if (!profileInfos.has(username)) {
+      const fetchedAt = Date.now();
       const answer = readProfileInfo(username).catch(() => null);
       profileInfos.set(username, answer);
       answer.then(user => {
         if (!user) profileInfos.delete(username);
+        else profileInfoResolved.set(key, { user, at: fetchedAt });
       });
     }
     return profileInfos.get(username);
@@ -4495,29 +4514,272 @@
 
   /* ---------- Changes since the last record, on the profile ---------- */
 
-  /* The profile's last record in the follow tracker: the follower and following counts its page
-     showed then (or the lists' lengths when they weren't known), and the counts Instagram gave
-     when this page opened (now). Read again every 15 seconds and when a record is saved; null
-     without a record. done() is called when it changes. */
-  const followRecords = new Map();
-  function followRecord(username, done) {
-    const key = username.toLowerCase();
-    const cached = followRecords.get(key);
-    if (cached && Date.now() - cached.readAt < 15000) return cached.value;
-    const entry = { readAt: Date.now(), value: cached ? cached.value : null };
-    followRecords.set(key, entry);
-    readFollowRecord(username).then(value => {
-      const changed = JSON.stringify(value) !== JSON.stringify(entry.value);
-      entry.value = value;
-      if (changed) done();
-    }).catch(error => console.warn("[Instagram Downloader] couldn't read the last record", error));
-    return entry.value;
+  /* Every profile visit appends its follower and following counts to a per-profile history list
+     under "pc:" (both by username and, once known, by immutable user ID so renames keep their
+     history) and updates "pc:index" for the Profil Sayıları tab. On the next open, each counter
+     shows the +/- difference against the previous saved record (falling back to, or taking, a
+     newer Follow Tracker scan when one exists). */
+  const PROFILE_COUNT_PREFIX = "pc:";
+  const PROFILE_COUNTS_INDEX_KEY = PROFILE_COUNT_PREFIX + "index";
+  const PROFILE_COUNT_HISTORY_LIMIT = 200;
+  const pcChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("instagramProfileCounts") : null;
+
+  function normalizeCountHistory(record) {
+    if (Array.isArray(record?.history) && record.history.length) {
+      return record.history
+        .filter(item => item && (typeof item.followers === "number" || typeof item.following === "number"))
+        .map(item => ({
+          at: Number(item.at) || 0,
+          followers: typeof item.followers === "number" ? item.followers : null,
+          following: typeof item.following === "number" ? item.following : null,
+        }))
+        .sort((a, b) => a.at - b.at);
+    }
+    if (record && (typeof record.followers === "number" || typeof record.following === "number")) {
+      return [{
+        at: Number(record.at) || 0,
+        followers: typeof record.followers === "number" ? record.followers : null,
+        following: typeof record.following === "number" ? record.following : null,
+      }];
+    }
+    return [];
   }
-  async function readFollowRecord(username) {
-    const user = profileInfos.has(username) ? await profileInfos.get(username) : null;
+
+  function summarizeCountRecord(record) {
+    const history = normalizeCountHistory(record);
+    const latest = history[history.length - 1] || null;
+    const prev = history.length >= 2 ? history[history.length - 2] : null;
+    const deltaFollowers = latest && prev && typeof latest.followers === "number" && typeof prev.followers === "number"
+      ? latest.followers - prev.followers : null;
+    const deltaFollowing = latest && prev && typeof latest.following === "number" && typeof prev.following === "number"
+      ? latest.following - prev.following : null;
+    const username = String(record.username || "");
+    const id = record.id ? String(record.id) : null;
+    return {
+      key: id ? "id:" + id : "u:" + username.toLowerCase(),
+      username,
+      prevUsernames: Array.isArray(record.prevUsernames) ? [...record.prevUsernames] : [],
+      id,
+      followers: latest?.followers ?? null,
+      following: latest?.following ?? null,
+      deltaFollowers,
+      deltaFollowing,
+      at: latest?.at || 0,
+      count: history.length,
+    };
+  }
+
+  async function readProfileCountsIndex() {
+    const data = await ftKvGet(PROFILE_COUNTS_INDEX_KEY, null);
+    return data && typeof data === "object" ? data : {};
+  }
+
+  async function readSavedProfileCounts(username, userId) {
+    const key = String(username || "").toLowerCase();
+    const byName = key ? await ftKvGet(PROFILE_COUNT_PREFIX + "u:" + key, null) : null;
+    const byId = userId ? await ftKvGet(PROFILE_COUNT_PREFIX + "id:" + String(userId), null) : null;
+    if (byName && byId) return (byId.at || 0) >= (byName.at || 0) ? byId : byName;
+    return byId || byName || null;
+  }
+
+  async function readProfileCountRecordByRef(ref) {
+    if (!ref) return null;
+    const raw = String(ref).trim();
+    if (/^id:\d+$/.test(raw)) {
+      return await ftKvGet(PROFILE_COUNT_PREFIX + raw, null);
+    }
+    const lower = raw.toLowerCase();
+    const direct = await ftKvGet(PROFILE_COUNT_PREFIX + "u:" + lower, null);
+    if (direct?.id) {
+      const byId = await ftKvGet(PROFILE_COUNT_PREFIX + "id:" + direct.id, null);
+      if (byId && (byId.at || 0) >= (direct.at || 0)) return byId;
+    }
+    if (direct) return direct;
+    const index = await readProfileCountsIndex();
+    const match = Object.values(index).find(item =>
+      item.username?.toLowerCase() === lower || (item.prevUsernames || []).some(old => old.toLowerCase() === lower));
+    if (!match) return null;
+    return match.id
+      ? await ftKvGet(PROFILE_COUNT_PREFIX + "id:" + match.id, null)
+      : await ftKvGet(PROFILE_COUNT_PREFIX + "u:" + match.username.toLowerCase(), null);
+  }
+
+  function mergeCountHistories(a, b) {
+    const byAt = new Map();
+    for (const item of [...normalizeCountHistory(a), ...normalizeCountHistory(b)]) {
+      byAt.set(item.at, item);
+    }
+    const merged = [...byAt.values()].sort((x, y) => x.at - y.at);
+    return merged.length > PROFILE_COUNT_HISTORY_LIMIT ? merged.slice(-PROFILE_COUNT_HISTORY_LIMIT) : merged;
+  }
+
+  async function saveProfileCounts(username, userId, counts, at = Date.now(), { replaceLast = false } = {}) {
+    const key = String(username || "").toLowerCase();
+    if (!key) return null;
+    const byName = await ftKvGet(PROFILE_COUNT_PREFIX + "u:" + key, null);
+    const byId = userId ? await ftKvGet(PROFILE_COUNT_PREFIX + "id:" + String(userId), null) : null;
+    const existing = byName && byId ? ((byId.at || 0) >= (byName.at || 0) ? byId : byName) : (byId || byName || null);
+    const followers = typeof counts?.followers === "number" ? counts.followers : (existing?.followers ?? null);
+    const following = typeof counts?.following === "number" ? counts.following : (existing?.following ?? null);
+    if (typeof followers !== "number" && typeof following !== "number") return null;
+    const id = userId ? String(userId) : (existing?.id ?? null);
+    const prevSet = new Set([
+      ...(byName?.prevUsernames || []),
+      ...(byId?.prevUsernames || []),
+      ...(byName?.username ? [byName.username] : []),
+      ...(byId?.username ? [byId.username] : []),
+    ].map(String));
+    const prevUsernames = [...prevSet].filter(old => old.toLowerCase() !== key);
+    const history = mergeCountHistories(byId, byName);
+    if (replaceLast && history.length) {
+      history[history.length - 1] = { at: history[history.length - 1].at || at, followers, following };
+    } else {
+      history.push({ at, followers, following });
+      if (history.length > PROFILE_COUNT_HISTORY_LIMIT) history.splice(0, history.length - PROFILE_COUNT_HISTORY_LIMIT);
+    }
+    const latestAt = history[history.length - 1].at;
+    const record = { followers, following, at: latestAt, username, prevUsernames, id, history };
+    await ftKvSet(PROFILE_COUNT_PREFIX + "u:" + key, record);
+    if (id) await ftKvSet(PROFILE_COUNT_PREFIX + "id:" + id, record);
+    const index = await readProfileCountsIndex();
+    const summary = summarizeCountRecord(record);
+    if (id) {
+      delete index["u:" + key];
+      for (const old of prevUsernames) delete index["u:" + old.toLowerCase()];
+    }
+    index[summary.key] = summary;
+    await ftKvSet(PROFILE_COUNTS_INDEX_KEY, index);
+    pcChannel?.postMessage({ type: "updated", key: summary.key });
+    return record;
+  }
+
+  async function deleteProfileCountRecord(ref) {
+    const record = await readProfileCountRecordByRef(ref);
+    const index = await readProfileCountsIndex();
+    const raw = String(ref || "").trim();
+    const names = new Set();
+    if (record?.username) names.add(record.username.toLowerCase());
+    for (const old of record?.prevUsernames || []) names.add(old.toLowerCase());
+    if (raw && !raw.startsWith("id:")) names.add(raw.toLowerCase());
+    const id = record?.id || (/^id:(\d+)$/.exec(raw)?.[1] ?? null);
+    for (const name of names) {
+      await ftKvDelete(PROFILE_COUNT_PREFIX + "u:" + name);
+      delete index["u:" + name];
+    }
+    if (id) {
+      await ftKvDelete(PROFILE_COUNT_PREFIX + "id:" + id);
+      delete index["id:" + id];
+    }
+    delete index[raw];
+    await ftKvSet(PROFILE_COUNTS_INDEX_KEY, index);
+    pcChannel?.postMessage({ type: "deleted", key: raw });
+  }
+
+  async function deleteProfileCountEntry(ref, entryIndex) {
+    const record = await readProfileCountRecordByRef(ref);
+    if (!record) return null;
+    const history = normalizeCountHistory(record);
+    if (entryIndex < 0 || entryIndex >= history.length) return record;
+    history.splice(entryIndex, 1);
+    if (!history.length) {
+      await deleteProfileCountRecord(record.id ? "id:" + record.id : record.username);
+      return null;
+    }
+    const latest = history[history.length - 1];
+    const updated = {
+      ...record,
+      followers: latest.followers,
+      following: latest.following,
+      at: latest.at,
+      history,
+    };
+    const key = String(updated.username || "").toLowerCase();
+    if (key) await ftKvSet(PROFILE_COUNT_PREFIX + "u:" + key, updated);
+    if (updated.id) await ftKvSet(PROFILE_COUNT_PREFIX + "id:" + updated.id, updated);
+    const index = await readProfileCountsIndex();
+    const summary = summarizeCountRecord(updated);
+    index[summary.key] = summary;
+    await ftKvSet(PROFILE_COUNTS_INDEX_KEY, index);
+    pcChannel?.postMessage({ type: "updated", key: summary.key });
+    return updated;
+  }
+
+  async function clearAllProfileCounts() {
+    const index = await readProfileCountsIndex();
+    for (const item of Object.values(index)) {
+      if (item.username) await ftKvDelete(PROFILE_COUNT_PREFIX + "u:" + item.username.toLowerCase());
+      for (const old of item.prevUsernames || []) await ftKvDelete(PROFILE_COUNT_PREFIX + "u:" + old.toLowerCase());
+      if (item.id) await ftKvDelete(PROFILE_COUNT_PREFIX + "id:" + item.id);
+    }
+    if (gm) {
+      for (const name of GM_listValues()) {
+        if (name.startsWith(PROFILE_COUNT_PREFIX) && name !== PROFILE_COUNTS_INDEX_KEY) GM_deleteValue(name);
+      }
+    }
+    await ftKvSet(PROFILE_COUNTS_INDEX_KEY, {});
+    pcChannel?.postMessage({ type: "cleared" });
+  }
+
+  async function exportProfileCounts(ref = null) {
+    if (ref) {
+      const record = await readProfileCountRecordByRef(ref);
+      return {
+        format: "instagram-profile-counts",
+        version: 1,
+        exportedAt: Date.now(),
+        profiles: record ? [record] : [],
+      };
+    }
+    const index = await readProfileCountsIndex();
+    const items = Object.values(index).sort((a, b) => (b.at || 0) - (a.at || 0));
+    const profiles = [];
+    for (const item of items) {
+      const record = await readProfileCountRecordByRef(item.id ? "id:" + item.id : item.username);
+      if (record) profiles.push(record);
+    }
+    return {
+      format: "instagram-profile-counts",
+      version: 1,
+      exportedAt: Date.now(),
+      profiles,
+    };
+  }
+
+  function pickCountBaseline(visitRec, trackerRec) {
+    if (!visitRec && !trackerRec) return null;
+    if (!visitRec) {
+      return {
+        at: trackerRec.at,
+        followers: typeof trackerRec.followers === "number" ? trackerRec.followers : null,
+        following: typeof trackerRec.following === "number" ? trackerRec.following : null,
+        source: "tracker",
+      };
+    }
+    if (!trackerRec) {
+      return {
+        at: visitRec.at,
+        followers: typeof visitRec.followers === "number" ? visitRec.followers : null,
+        following: typeof visitRec.following === "number" ? visitRec.following : null,
+        source: "visit",
+      };
+    }
+    const newer = (visitRec.at || 0) >= (trackerRec.at || 0) ? visitRec : trackerRec;
+    const older = newer === visitRec ? trackerRec : visitRec;
+    return {
+      at: newer.at,
+      followers: typeof newer.followers === "number" ? newer.followers : (typeof older.followers === "number" ? older.followers : null),
+      following: typeof newer.following === "number" ? newer.following : (typeof older.following === "number" ? older.following : null),
+      source: newer === visitRec ? "visit" : "tracker",
+    };
+  }
+
+  async function readFollowRecord(username, userId) {
+    const key = username.toLowerCase();
+    const resolved = profileInfoResolved.get(key)?.user || null;
+    const id = userId ? String(userId) : (resolved ? String(resolved.id) : null);
     const profiles = await ftStore.getProfiles();
-    const profile = user ? profiles[String(user.id)]
-      : Object.values(profiles).find(item => item.username?.toLowerCase() === username.toLowerCase());
+    const profile = (id && profiles[id])
+      || Object.values(profiles).find(item => item.username?.toLowerCase() === key);
     const summary = profile?.lastSummary;
     if (!summary) return null;
     let { reportedFollowers, reportedFollowing } = summary;
@@ -4531,8 +4793,37 @@
       at: summary.at,
       followers: reportedFollowers ?? summary.followers,
       following: reportedFollowing ?? summary.following,
-      now: { followers: user?.edge_followed_by?.count ?? null, following: user?.edge_follow?.count ?? null },
+      now: { followers: resolved?.edge_followed_by?.count ?? null, following: resolved?.edge_follow?.count ?? null },
     };
+  }
+
+  /* Whether a header element actually belongs to the given profile username (guards against
+     reading or saving the previous profile's counts during Instagram SPA transitions). */
+  function headerMatchesProfile(header, username) {
+    if (!header || !username) return false;
+    const target = username.toLowerCase();
+    const prefix = "/" + target + "/";
+    const links = [...header.querySelectorAll("a[href]")];
+    for (const link of links) {
+      const path = (link.pathname || "").toLowerCase().replace(/\/$/, "");
+      const followLink = path.match(/^\/([a-z0-9._]+)\/(followers|following)$/);
+      if (followLink && followLink[1] !== target) return false;
+    }
+    if (links.some(link => {
+      const path = (link.pathname || "").toLowerCase().replace(/\/$/, "");
+      return path === "/" + target || path === prefix + "followers" || path === prefix + "following";
+    })) return true;
+    const headings = [...header.querySelectorAll("h1, h2")];
+    for (const heading of headings) {
+      const first = textOf(heading).toLowerCase().split(/\s+/)[0];
+      if (first === target) return true;
+    }
+    for (const img of header.querySelectorAll("img[alt]")) {
+      const alt = (img.getAttribute("alt") || "").toLowerCase();
+      if (alt.startsWith(target + "'") || alt.startsWith(target + "\u2019") || alt.startsWith(target + " ")) return true;
+    }
+    if (headings.some(heading => /^[a-z0-9._]{1,30}$/.test(textOf(heading).toLowerCase().split(/\s+/)[0] || ""))) return false;
+    return true;
   }
 
   /* The follower and following counters in the profile's header: their links, or else the
@@ -4540,11 +4831,19 @@
   function followCounters() {
     const username = profileOfPage();
     const header = profileHeader();
-    if (!username || !header) return {};
+    if (!username || !header || !headerMatchesProfile(header, username)) return {};
     const prefix = "/" + username.toLowerCase() + "/";
-    const shown = element => element.getBoundingClientRect().width > 0 && !element.closest(HOST_TAG);
-    const links = [...header.querySelectorAll("a[href]")].filter(shown);
-    const linkTo = kind => links.find(link => link.pathname?.toLowerCase().replace(/\/$/, "") === prefix + kind) || null;
+    const shown = element => element.getBoundingClientRect().width > 0 && !element.closest(HOST_TAG) && !element.closest('[role="dialog"]');
+    const main = document.querySelector("main");
+    const linkRoots = [header, main].filter((node, idx, arr) => node && arr.indexOf(node) === idx);
+    const linkTo = kind => {
+      for (const root of linkRoots) {
+        const found = [...root.querySelectorAll("a[href]")].filter(link => shown(link) && !link.closest("article"))
+          .find(link => link.pathname?.toLowerCase().replace(/\/$/, "") === prefix + kind);
+        if (found) return found;
+      }
+      return null;
+    };
     let followers = linkTo("followers");
     let following = linkTo("following");
     if (!followers || !following) {
@@ -4560,11 +4859,16 @@
       following = following || smallest(text => FT_FOLLOWING_WORD.test(text) && !FT_FOLLOWER_WORD.test(text));
     }
     if (!followers || !following) {
-      const list = [...header.querySelectorAll("ul")].map(ul => [...ul.querySelectorAll("li")].filter(shown))
-        .find(items => items.length === 3 && items.every(item => /\d/.test(textOf(item))));
-      if (list) {
-        followers = followers || list[1];
-        following = following || list[2];
+      const listRoots = [header, main].filter((node, idx, arr) => node && arr.indexOf(node) === idx);
+      for (const root of listRoots) {
+        const list = [...root.querySelectorAll("ul")].filter(ul => !ul.closest("article") && !ul.closest('[role="dialog"]'))
+          .map(ul => [...ul.querySelectorAll("li")].filter(shown))
+          .find(items => items.length === 3 && items.every(item => /\d/.test(textOf(item))));
+        if (list) {
+          followers = followers || list[1];
+          following = following || list[2];
+          break;
+        }
       }
     }
     return { followers, following };
@@ -4576,16 +4880,20 @@
   function exactCount(counter, word) {
     const full = /^(\d{1,3}(?:[.,\s']\d{3})+|\d+)$/;
     const number = text => Number(text.replace(/\D/g, ""));
-    const title = counter.querySelector("[title]")?.getAttribute("title")?.trim() || "";
+    const title = (counter.getAttribute?.("title") || counter.querySelector("[title]")?.getAttribute("title") || "").trim();
     if (full.test(title)) return number(title);
-    const match = textOf(counter).match(/^(\d{1,3}(?:[.,\s']\d{3})+|\d+)\s*(\p{L}.*)$/u);
-    return match && new RegExp("^(?:" + word.source + ")", "i").test(match[2]) ? number(match[1]) : null;
+    const text = textOf(counter);
+    const before = text.match(/^(\d{1,3}(?:[.,\s']\d{3})+|\d+)\s*(\p{L}.*)$/u);
+    if (before && new RegExp("^(?:" + word.source + ")", "i").test(before[2])) return number(before[1]);
+    const after = text.match(/^(\p{L}.*?)\s*(\d{1,3}(?:[.,\s']\d{3})+|\d+)$/u);
+    if (after && new RegExp("^(?:" + word.source + ")$", "i").test(after[1].trim())) return number(after[2]);
+    return null;
   }
 
   /* +3 or -2 after each counter whose number has changed since the last record. It goes into
-     Instagram's own element, so it moves with it. */
+     Instagram's own element, so it moves with it; clicking it opens that profile's count history. */
   const countDeltas = { followers: null, following: null };
-  function showCountDelta(kind, counter, current, saved, at) {
+  function showCountDelta(kind, counter, current, saved, at, username) {
     const delta = counter && typeof current === "number" && typeof saved === "number" ? current - saved : 0;
     if (!delta) {
       countDeltas[kind]?.host.remove();
@@ -4596,31 +4904,219 @@
       const host = document.createElement(HOST_TAG);
       host.style.cssText = "display:inline-block;margin-left:5px;vertical-align:baseline";
       const root = host.attachShadow({ mode: "open" });
-      const label = document.createElement("span");
+      const label = document.createElement("button");
+      label.type = "button";
+      label.addEventListener("click", event => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (label.dataset.username) openProfileCounts(label.dataset.username);
+      });
       root.append(label);
       countDeltas[kind] = { host, label };
     }
     const { host, label } = countDeltas[kind];
+    label.dataset.username = username || "";
     const number = value => value.toLocaleString("tr-TR");
     const text = (delta > 0 ? "+" : "-") + number(Math.abs(delta));
-    const title = "Son kayda göre (" + ftFormatDateTime(at) + "): " + number(saved) + " → " + number(current);
+    const title = "Son kayda göre (" + ftFormatDateTime(at) + "): " + number(saved) + " → " + number(current) + " · Geçmişi aç";
     const theme = ftDetectInstagramTheme();
     if (label.textContent !== text || label.title !== title || label.dataset.theme !== theme) {
       const [more, fewer] = theme === "light" ? ["#047857", "#b91c1c"] : ["#34d399", "#ff7b80"];
       label.dataset.theme = theme;
       label.textContent = text;
       label.title = title;
-      label.style.cssText = "font:700 12px/1 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;white-space:nowrap;color:" + (delta > 0 ? more : fewer);
+      label.setAttribute("aria-label", title);
+      label.style.cssText = "all:unset;cursor:pointer;font:700 12px/1 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;white-space:nowrap;color:" + (delta > 0 ? more : fewer);
     }
     if (host.parentElement !== counter) counter.append(host);
   }
+
+  let activeProfileVisit = null;
+
+  function clearCountDeltas() {
+    for (const kind of ["followers", "following"]) {
+      countDeltas[kind]?.host.remove();
+      countDeltas[kind] = null;
+    }
+  }
+
+  function resetProfileVisit() {
+    activeProfileVisit = null;
+    clearCountDeltas();
+  }
+
+  /* Modals opened from a profile (post dialog, followers/following list, or that profile's story)
+     keep the same visit alive so returning to the profile still shows the +/- changes. */
+  function isProfileOverlay(visitKey) {
+    if (!visitKey) return false;
+    const path = (location.pathname || "").toLowerCase();
+    if (path.startsWith("/" + visitKey + "/") || path.startsWith("/stories/" + visitKey + "/")) return true;
+    if (document.querySelector('[role="dialog"]')) {
+      return [...document.querySelectorAll("header")].some(header => headerMatchesProfile(header, visitKey));
+    }
+    return false;
+  }
+
+  function loadVisitBaseline(username) {
+    const key = username.toLowerCase();
+    const resolved = profileInfoResolved.get(key)?.user || null;
+    const userId = resolved ? String(resolved.id) : null;
+    return Promise.all([
+      readSavedProfileCounts(username, userId),
+      readFollowRecord(username, userId),
+    ]).then(([visitRec, trackerRec]) => ({
+      baseline: pickCountBaseline(visitRec, trackerRec),
+      userId: userId || visitRec?.id || null,
+    }));
+  }
+
+  function attachVisitIdentity(visit, user, done) {
+    if (!user || activeProfileVisit !== visit) return;
+    const id = String(user.pk ?? user.id ?? "");
+    if (!id) return;
+    const hadId = !!visit.userId;
+    visit.userId = id;
+    /* Check by immutable ID before saving under it, so renamed accounts still compare with their
+       previous counts. */
+    if (!hadId && !visit.baseline) {
+      Promise.all([
+        ftKvGet(PROFILE_COUNT_PREFIX + "id:" + id, null),
+        readFollowRecord(visit.username, id),
+      ]).then(([byId, trackerRec]) => {
+        if (activeProfileVisit !== visit) return;
+        const found = pickCountBaseline(byId, trackerRec);
+        if (found && !visit.baseline) visit.baseline = found;
+        visit.idChecked = true;
+        done();
+      }).catch(() => {
+        if (activeProfileVisit !== visit) return;
+        visit.idChecked = true;
+        done();
+      });
+      return;
+    }
+    visit.idChecked = true;
+    done();
+  }
+
+  function fetchVisitCounts(visit, done) {
+    if (visit.apiRequested) return;
+    visit.apiRequested = true;
+    const key = visit.key;
+    const cached = profileInfoResolved.get(key);
+    const freshEnough = cached && cached.at >= visit.startedAt - 2000;
+    const query = freshEnough
+      ? Promise.resolve(cached.user)
+      : cached?.user?.id
+        ? fetchProfileById(cached.user.id).then(res => res?.user || null).catch(() => null)
+        : profileInfo(visit.username).catch(() => null);
+    query.then(user => {
+      if (activeProfileVisit !== visit || !user) return;
+      const followers = typeof user.follower_count === "number" ? user.follower_count : (user.edge_followed_by?.count ?? null);
+      const following = typeof user.following_count === "number" ? user.following_count : (user.edge_follow?.count ?? null);
+      visit.apiCounts = { followers, following };
+      const id = String(user.pk ?? user.id ?? "");
+      if (id) {
+        profileInfoResolved.set(key, {
+          user: {
+            ...user,
+            id,
+            edge_followed_by: typeof followers === "number" ? { count: followers } : user.edge_followed_by,
+            edge_follow: typeof following === "number" ? { count: following } : user.edge_follow,
+          },
+          at: Date.now(),
+        });
+      }
+      attachVisitIdentity(visit, user, done);
+    });
+  }
+
   function updateCountDeltas(username, done) {
-    const record = username ? followRecord(username, done) : null;
-    const counters = record ? followCounters() : {};
-    for (const [kind, word] of [["followers", FT_FOLLOWER_WORD], ["following", FT_FOLLOWING_WORD]]) {
-      const counter = counters[kind] || null;
-      const current = counter ? exactCount(counter, word) ?? record.now[kind] : null;
-      showCountDelta(kind, counter, current, record?.[kind], record?.at);
+    if (!username) {
+      if (activeProfileVisit && isProfileOverlay(activeProfileVisit.key)) return;
+      resetProfileVisit();
+      return;
+    }
+    const key = username.toLowerCase();
+    const header = profileHeader();
+    if (!header || !headerMatchesProfile(header, username)) {
+      if (activeProfileVisit && activeProfileVisit.key !== key) resetProfileVisit();
+      return;
+    }
+    if (!activeProfileVisit || activeProfileVisit.key !== key) {
+      clearCountDeltas();
+      const visit = {
+        key,
+        username,
+        startedAt: Date.now(),
+        ready: false,
+        baseline: null,
+        apiCounts: null,
+        userId: null,
+        idChecked: false,
+        apiRequested: false,
+        identityWatched: false,
+        saved: null,
+        saving: null,
+      };
+      activeProfileVisit = visit;
+      loadVisitBaseline(username).then(({ baseline, userId }) => {
+        if (activeProfileVisit !== visit) return;
+        visit.baseline = baseline;
+        if (userId) {
+          visit.userId = userId;
+          visit.idChecked = true;
+        }
+        visit.ready = true;
+        done();
+      }).catch(error => {
+        console.warn("[Instagram Downloader] couldn't read saved profile counts", error);
+        if (activeProfileVisit !== visit) return;
+        visit.ready = true;
+        done();
+      });
+      return;
+    }
+    const visit = activeProfileVisit;
+    if (!visit.ready) return;
+
+    const counters = followCounters();
+    const domFollowers = counters.followers ? exactCount(counters.followers, FT_FOLLOWER_WORD) : null;
+    const domFollowing = counters.following ? exactCount(counters.following, FT_FOLLOWING_WORD) : null;
+    if ((counters.followers && domFollowers === null) || (counters.following && domFollowing === null)) {
+      fetchVisitCounts(visit, done);
+    } else if (!visit.userId && !visit.identityWatched && profileInfos.has(username)) {
+      visit.identityWatched = true;
+      profileInfos.get(username).then(user => attachVisitIdentity(visit, user, done)).catch(() => {});
+    }
+
+    const current = {
+      followers: domFollowers ?? visit.apiCounts?.followers ?? null,
+      following: domFollowing ?? visit.apiCounts?.following ?? null,
+    };
+    for (const kind of ["followers", "following"]) {
+      showCountDelta(kind, counters[kind] || null, current[kind], visit.baseline?.[kind], visit.baseline?.at, visit.username);
+    }
+
+    const saveId = visit.idChecked ? visit.userId : null;
+    const nextSaved = {
+      followers: typeof current.followers === "number" ? current.followers : (visit.saved?.followers ?? null),
+      following: typeof current.following === "number" ? current.following : (visit.saved?.following ?? null),
+      id: saveId || visit.saved?.id || null,
+    };
+    const shouldSave = (typeof nextSaved.followers === "number" || typeof nextSaved.following === "number") && (
+      !visit.saved ||
+      nextSaved.followers !== visit.saved.followers ||
+      nextSaved.following !== visit.saved.following ||
+      (nextSaved.id && nextSaved.id !== visit.saved.id)
+    );
+    if (shouldSave) {
+      const replaceLast = !!visit.saved;
+      visit.saved = nextSaved;
+      const at = Date.now();
+      visit.saving = (visit.saving || Promise.resolve())
+        .then(() => saveProfileCounts(visit.username, nextSaved.id, nextSaved, at, { replaceLast }))
+        .catch(error => console.warn("[Instagram Downloader] couldn't save profile counts", error));
     }
   }
 
@@ -6103,8 +6599,28 @@
     /* A scan saved or deleted in the tracker's tab changes what the profile is compared with. */
     const onRecords = ({ data }) => {
       if (data?.type === "theme" || data?.type === "themeMode") return;
-      followRecords.clear();
-      soon();
+      if (activeProfileVisit && (data?.type === "updated" || data?.type === "imported")) {
+        const visit = activeProfileVisit;
+        readFollowRecord(visit.username, visit.userId).then(trackerRec => {
+          if (activeProfileVisit !== visit || !trackerRec) return;
+          if (!visit.baseline || (trackerRec.at || 0) > (visit.baseline.at || 0)) {
+            visit.baseline = {
+              at: trackerRec.at,
+              followers: typeof trackerRec.followers === "number" ? trackerRec.followers : null,
+              following: typeof trackerRec.following === "number" ? trackerRec.following : null,
+              source: "tracker",
+            };
+            soon();
+          }
+        }).catch(() => {});
+      } else if (activeProfileVisit && activeProfileVisit.baseline?.source === "tracker" && (data?.type === "deleted" || data?.type === "cleared")) {
+        const visit = activeProfileVisit;
+        loadVisitBaseline(visit.username).then(({ baseline }) => {
+          if (activeProfileVisit !== visit) return;
+          visit.baseline = baseline;
+          soon();
+        }).catch(() => {});
+      }
     };
     ftChannel?.addEventListener("message", onRecords);
 
@@ -6124,7 +6640,7 @@
         document.removeEventListener("transitionend", onStoryTransition, true);
         observer.disconnect();
         ftChannel?.removeEventListener("message", onRecords);
-        updateCountDeltas(null, soon);
+        resetProfileVisit();
         removeEventListener("scroll", soon, true);
         removeEventListener("scroll", follow, true);
         removeEventListener("resize", follow);
@@ -9459,6 +9975,25 @@
     "@media(pointer:coarse){.ft-btn,.ft-filter,.ft-tab,.ft-chip,.ft-select,.ft-crumb{min-height:42px}.ft-help summary,.ft-history{min-width:42px}.ft-input,.ft-select{font-size:16px}}",
     "@media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}",
     ".ft-toast{display:flex;align-items:center;justify-content:space-between;overflow-wrap:anywhere;background:var(--ft-toast-bg);color:var(--ft-toast-text);border:1px solid var(--ft-toast-border);padding:10px 16px;border-radius:12px;font-size:13px;box-shadow:0 10px 30px rgba(0,0,0,.35)}",
+    ".pc-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:14px}",
+    ".pc-kpi{background:var(--ft-surface);border:1px solid var(--ft-border);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:4px}",
+    ".pc-kpi-label{font-size:12px;color:var(--ft-muted);font-weight:600}",
+    ".pc-kpi-row{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}",
+    ".pc-kpi-val{font-size:24px;font-weight:700;letter-spacing:-.02em}",
+    ".pc-kpi-sub{font-size:12px;color:var(--ft-muted)}",
+    ".pc-table-wrap{overflow-x:auto;border:1px solid var(--ft-border);border-radius:12px;background:var(--ft-surface)}",
+    "table.pc-table{width:100%;border-collapse:collapse;font-size:13px}",
+    ".pc-table th,.pc-table td{padding:10px 12px;border-bottom:1px solid var(--ft-border-soft);text-align:left;vertical-align:middle}",
+    ".pc-table th{color:var(--ft-muted);font-size:12px;font-weight:600;background:var(--ft-surface-head);white-space:nowrap}",
+    ".pc-table tr:last-child td{border-bottom:none}",
+    ".pc-table :is(th,td):nth-child(n+2):nth-child(-n+5){text-align:right;white-space:nowrap}",
+    ".pc-table :is(th,td):last-child{text-align:right;width:1%}",
+    ".pc-date-sub{font-size:11px;color:var(--ft-muted);margin-top:2px}",
+    "@media(max-width:767px){.pc-kpis{grid-template-columns:1fr}.pc-table-wrap{overflow:visible;background:none;border:0}",
+    "table.pc-table,.pc-table tbody,.pc-table tr{display:block}.pc-table thead{display:none}",
+    ".pc-table tr{background:var(--ft-surface);border:1px solid var(--ft-border);border-radius:12px;padding:8px 10px;margin-bottom:10px}",
+    ".pc-table td,.pc-table td:nth-child(n+2):nth-child(-n+5),.pc-table td:last-child{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 2px;text-align:right;width:auto}",
+    ".pc-table td[data-label]:before{content:attr(data-label);color:var(--ft-muted);text-align:left;font-size:12px}}",
   ].join("");
 
   const FT_PAGE_LIMIT = 150;
@@ -12393,6 +12928,459 @@
     showFollowTracker(tab, clean || null);
   }
 
+  /* ---------- Profile count history UI ("Profil Sayıları") ---------- */
+
+  function pcNavigateInTab(tab, ref) {
+    if (AUTO_START && tab === window && onGalleryPath()) {
+      const targetHash = "#instagram-downloader/counts" + (ref ? "/" + ref : "");
+      if (location.hash !== targetHash) {
+        tab.__pcCleanup?.();
+        tab.__pcCleanup = null;
+        location.hash = targetHash;
+      } else showProfileCounts(tab, ref);
+      return;
+    }
+    showProfileCounts(tab, ref);
+  }
+
+  async function pcDownloadBackup(tab, ref = null, username = null) {
+    const data = await exportProfileCounts(ref);
+    const base = username ? username + "-profil-sayilari-" : "instagram-profil-sayilari-";
+    ftDownloadText(tab, JSON.stringify(data, null, 2), base + fileStamp() + ".json", "application/json");
+  }
+
+  function pcMakeDeltaBadge(doc, delta, first = false) {
+    const span = doc.createElement("span");
+    if (first) {
+      span.className = "ft-delta zero";
+      span.textContent = "İlk kayıt";
+      return span;
+    }
+    if (typeof delta !== "number") {
+      span.className = "ft-delta zero";
+      span.textContent = "-";
+      return span;
+    }
+    if (delta === 0) {
+      span.className = "ft-delta zero";
+      span.textContent = "0";
+      return span;
+    }
+    span.className = "ft-delta " + (delta > 0 ? "pos" : "neg");
+    span.textContent = ftFormatDelta(delta);
+    return span;
+  }
+
+  function pcFormatNum(value) {
+    return typeof value === "number" ? value.toLocaleString("tr-TR") : "-";
+  }
+
+  async function pcRenderDashboard(tab) {
+    const { doc, main } = ftPrepareDocument(tab, "Profil Sayıları");
+    let disposed = false;
+    const stopTheme = ftBindThemeLiveSync(tab);
+    const stopMenu = ftBindMenuClosing(doc);
+    const onMsg = () => {
+      if (!disposed) showProfileCounts(tab, null);
+    };
+    const dispose = () => {
+      disposed = true;
+      stopTheme();
+      stopMenu();
+      pcChannel?.removeEventListener("message", onMsg);
+      tab.removeEventListener("beforeunload", dispose);
+    };
+    tab.__pcCleanup = dispose;
+    pcChannel?.addEventListener("message", onMsg);
+    tab.addEventListener("beforeunload", dispose);
+
+    const redraw = async note => {
+      await showProfileCounts(tab, null);
+      if (note) ftShowToast(doc, note);
+    };
+
+    const indexObj = await readProfileCountsIndex();
+    if (disposed) return;
+    const items = Object.values(indexObj).sort((a, b) => (b.at || 0) - (a.at || 0));
+    const totalRecords = items.reduce((sum, item) => sum + (item.count || 0), 0);
+
+    const top = doc.createElement("div");
+    top.className = "ft-top";
+    const titleGroup = doc.createElement("div");
+    titleGroup.className = "ft-title-group";
+    const h1 = doc.createElement("h1");
+    h1.textContent = "Profil Sayıları";
+    const sub = doc.createElement("span");
+    sub.className = "ft-sub";
+    sub.textContent = items.length ? items.length + " profil · " + totalRecords + " kayıt" : "Henüz kayıtlı profil yok";
+    h1.append(sub);
+    titleGroup.append(h1);
+
+    const actions = doc.createElement("div");
+    actions.className = "ft-actions";
+    const search = doc.createElement("input");
+    search.type = "search";
+    search.className = "ft-input";
+    search.placeholder = "Profil ara…";
+    search.setAttribute("aria-label", search.placeholder);
+
+    const exportBtn = doc.createElement("button");
+    exportBtn.type = "button";
+    exportBtn.className = "ft-btn";
+    exportBtn.textContent = "Dışa aktar (JSON)";
+    exportBtn.disabled = !items.length;
+    exportBtn.addEventListener("click", () => pcDownloadBackup(tab));
+
+    const clearBtn = doc.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "ft-btn danger";
+    clearBtn.textContent = "Tümünü temizle";
+    clearBtn.disabled = !items.length;
+    clearBtn.addEventListener("click", async () => {
+      if (!(await ftConfirmDelete(doc, "Kayıtlı tüm profil sayıları kalıcı olarak silinsin mi?", () => pcDownloadBackup(tab)))) return;
+      await clearAllProfileCounts();
+      await redraw("Tüm profil sayısı kayıtları temizlendi.");
+    });
+
+    actions.append(search, ftMakeMenu(doc, [exportBtn, ftMakeThemeButton(doc), clearBtn]));
+    top.append(titleGroup, actions);
+    main.append(top);
+
+    if (!items.length) {
+      const empty = doc.createElement("div");
+      empty.className = "ft-empty";
+      const h3 = doc.createElement("h3");
+      h3.textContent = "Henüz kayıtlı profil yok";
+      const p = doc.createElement("p");
+      p.textContent = "Instagram'da bir profili açtığınızda takipçi ve takip edilen sayıları burada otomatik olarak kaydedilir.";
+      empty.append(h3, p);
+      main.append(empty);
+      return;
+    }
+
+    const grid = doc.createElement("div");
+    grid.className = "ft-cards";
+    const noMatch = ftElement(doc, "div", "ft-empty", "Eşleşen profil bulunamadı.");
+    noMatch.hidden = true;
+    const cards = [];
+    search.addEventListener("input", () => {
+      const query = ftFoldText(search.value.trim().replace(/^@/, ""));
+      for (const { card, needle } of cards) card.hidden = !needle.includes(query);
+      noMatch.hidden = cards.some(item => !item.card.hidden);
+    });
+
+    for (const item of items) {
+      const ref = item.id ? "id:" + item.id : item.username;
+      const card = doc.createElement("div");
+      card.className = "ft-card";
+
+      const head = doc.createElement("div");
+      head.className = "ft-card-head";
+      head.append(ftMakeAvatar(doc, item.id || item.username, item.username, null, ""));
+      const info = doc.createElement("div");
+      info.style.cssText = "min-width:0;flex:1";
+      const nameRow = doc.createElement("div");
+      nameRow.className = "ft-card-name";
+      nameRow.textContent = "@" + item.username + (item.prevUsernames?.length ? " (eski: @" + item.prevUsernames.join(", @") + ")" : "");
+      const metaRow = doc.createElement("div");
+      metaRow.className = "ft-card-meta";
+      metaRow.textContent = "Son ziyaret: " + ftFormatAgo(item.at) + " · " + (item.count || 1) + " kayıt";
+      if (item.at) metaRow.title = ftFormatDateTime(item.at);
+      info.append(nameRow, metaRow);
+      head.append(info);
+      card.append(head);
+
+      const stats = doc.createElement("div");
+      stats.className = "ft-card-stats";
+      for (const [label, val, delta] of [
+        ["Takipçi", item.followers, item.deltaFollowers],
+        ["Takip edilen", item.following, item.deltaFollowing],
+      ]) {
+        const box = doc.createElement("div");
+        box.className = "ft-card-stat";
+        const k = doc.createElement("div");
+        k.className = "k";
+        k.textContent = label;
+        const v = doc.createElement("div");
+        v.className = "v";
+        v.style.cssText = "display:flex;align-items:center;gap:6px;flex-wrap:wrap";
+        v.append(pcFormatNum(val));
+        if (typeof delta === "number" && delta !== 0) v.append(pcMakeDeltaBadge(doc, delta));
+        box.append(k, v);
+        stats.append(box);
+      }
+      card.append(stats);
+
+      const rowActions = doc.createElement("div");
+      rowActions.className = "ft-card-actions";
+      const openBtn = doc.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "ft-btn primary sm";
+      openBtn.textContent = "Geçmişi aç";
+      openBtn.addEventListener("click", () => pcNavigateInTab(tab, ref));
+
+      const igLink = doc.createElement("a");
+      igLink.className = "ft-btn sm";
+      igLink.href = "https://www.instagram.com/" + encodeURIComponent(item.username) + "/";
+      igLink.target = "_blank";
+      igLink.rel = "noopener";
+      igLink.textContent = "Profil ↗";
+
+      const delBtn = doc.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "ft-btn danger sm";
+      delBtn.textContent = "Sil";
+      delBtn.addEventListener("click", async () => {
+        if (!(await ftConfirmDelete(doc, "@" + item.username + " profilinin tüm sayı geçmişi silinsin mi?", () => pcDownloadBackup(tab, ref, item.username)))) return;
+        await deleteProfileCountRecord(ref);
+        await redraw("@" + item.username + " kayıtları silindi.");
+      });
+
+      rowActions.append(openBtn, igLink, delBtn);
+      card.append(rowActions);
+      grid.append(card);
+      cards.push({ card, needle: ftFoldText([item.username, ...(item.prevUsernames || [])].join(" ")) });
+    }
+    main.append(grid, noMatch);
+  }
+
+  async function pcRenderProfile(tab, targetRef) {
+    const record = await readProfileCountRecordByRef(targetRef);
+    const uname = record?.username || String(targetRef || "").replace(/^id:/, "");
+    const { doc, main } = ftPrepareDocument(tab, "@" + uname + " · Profil Sayıları");
+    let disposed = false;
+    const stopTheme = ftBindThemeLiveSync(tab);
+    const stopMenu = ftBindMenuClosing(doc);
+    const onMsg = () => {
+      if (!disposed) showProfileCounts(tab, targetRef);
+    };
+    const dispose = () => {
+      disposed = true;
+      stopTheme();
+      stopMenu();
+      pcChannel?.removeEventListener("message", onMsg);
+      tab.removeEventListener("beforeunload", dispose);
+    };
+    tab.__pcCleanup = dispose;
+    pcChannel?.addEventListener("message", onMsg);
+    tab.addEventListener("beforeunload", dispose);
+
+    const redraw = async (nextRef, note) => {
+      await showProfileCounts(tab, nextRef);
+      if (note) ftShowToast(doc, note);
+    };
+
+    const history = normalizeCountHistory(record);
+    const ref = record?.id ? "id:" + record.id : (record?.username || targetRef);
+
+    const top = doc.createElement("div");
+    top.className = "ft-top";
+    const titleGroup = doc.createElement("div");
+    titleGroup.className = "ft-title-group";
+
+    const backBtn = doc.createElement("button");
+    backBtn.type = "button";
+    backBtn.className = "ft-crumb";
+    backBtn.textContent = "← Tüm profiller";
+    backBtn.addEventListener("click", () => pcNavigateInTab(tab, null));
+
+    const h1 = doc.createElement("h1");
+    h1.textContent = "@" + uname;
+    const sub = doc.createElement("span");
+    sub.className = "ft-sub";
+    const oldNote = record?.prevUsernames?.length ? " · eski: @" + record.prevUsernames.join(", @") : "";
+    sub.textContent = history.length ? history.length + " ziyaret kaydı" + oldNote : "Kayıt yok";
+    h1.append(sub);
+    titleGroup.append(backBtn, h1);
+
+    const actions = doc.createElement("div");
+    actions.className = "ft-actions";
+
+    if (record?.username) {
+      const igLink = doc.createElement("a");
+      igLink.className = "ft-btn sm";
+      igLink.href = "https://www.instagram.com/" + encodeURIComponent(record.username) + "/";
+      igLink.target = "_blank";
+      igLink.rel = "noopener";
+      igLink.textContent = "Instagram'da aç ↗";
+      actions.append(igLink);
+
+      const ftBtn = doc.createElement("button");
+      ftBtn.type = "button";
+      ftBtn.className = "ft-btn sm";
+      ftBtn.textContent = "Takip Takibi";
+      ftBtn.addEventListener("click", () => openFollowTracker(record.username));
+      actions.append(ftBtn);
+    }
+
+    const exportBtn = doc.createElement("button");
+    exportBtn.type = "button";
+    exportBtn.className = "ft-btn";
+    exportBtn.textContent = "Dışa aktar (JSON)";
+    exportBtn.disabled = !history.length;
+    exportBtn.addEventListener("click", () => pcDownloadBackup(tab, ref, uname));
+
+    const delProfileBtn = doc.createElement("button");
+    delProfileBtn.type = "button";
+    delProfileBtn.className = "ft-btn danger";
+    delProfileBtn.textContent = "Bu profili sil";
+    delProfileBtn.disabled = !history.length;
+    delProfileBtn.addEventListener("click", async () => {
+      if (!(await ftConfirmDelete(doc, "@" + uname + " profilinin tüm sayı geçmişi silinsin mi?", () => pcDownloadBackup(tab, ref, uname)))) return;
+      await deleteProfileCountRecord(ref);
+      await redraw(null, "@" + uname + " kayıtları silindi.");
+    });
+
+    actions.append(ftMakeMenu(doc, [exportBtn, ftMakeThemeButton(doc), delProfileBtn]));
+    top.append(titleGroup, actions);
+    main.append(top);
+
+    if (!history.length) {
+      const empty = doc.createElement("div");
+      empty.className = "ft-empty";
+      const h3 = doc.createElement("h3");
+      h3.textContent = "Bu profil için kayıt bulunamadı";
+      const p = doc.createElement("p");
+      p.textContent = "Profili Instagram'da açtığınızda takipçi ve takip edilen sayıları otomatik olarak kaydedilir.";
+      empty.append(h3, p);
+      main.append(empty);
+      return;
+    }
+
+    const first = history[0];
+    const latest = history[history.length - 1];
+    const totalFolDelta = history.length >= 2 && typeof latest.followers === "number" && typeof first.followers === "number"
+      ? latest.followers - first.followers : null;
+    const totalFingDelta = history.length >= 2 && typeof latest.following === "number" && typeof first.following === "number"
+      ? latest.following - first.following : null;
+
+    const kpis = doc.createElement("div");
+    kpis.className = "pc-kpis";
+    const addKpi = (label, value, delta, subText) => {
+      const box = doc.createElement("div");
+      box.className = "pc-kpi";
+      const l = doc.createElement("div");
+      l.className = "pc-kpi-label";
+      l.textContent = label;
+      const row = doc.createElement("div");
+      row.className = "pc-kpi-row";
+      const v = doc.createElement("span");
+      v.className = "pc-kpi-val";
+      v.textContent = value;
+      row.append(v);
+      if (typeof delta === "number" && delta !== 0) row.append(pcMakeDeltaBadge(doc, delta));
+      const s = doc.createElement("div");
+      s.className = "pc-kpi-sub";
+      s.textContent = subText;
+      box.append(l, row, s);
+      kpis.append(box);
+    };
+    addKpi("Son takipçi", pcFormatNum(latest.followers), totalFolDelta,
+      history.length >= 2 ? "İlk kayıttan beri (" + ftFormatShortDate(first.at) + ")" : "İlk ziyaret kaydı");
+    addKpi("Son takip edilen", pcFormatNum(latest.following), totalFingDelta,
+      history.length >= 2 ? "İlk kayıttan beri (" + ftFormatShortDate(first.at) + ")" : "İlk ziyaret kaydı");
+    addKpi("Toplam kayıt", String(history.length), null,
+      "Son ziyaret: " + ftFormatAgo(latest.at));
+    main.append(kpis);
+
+    const wrap = doc.createElement("div");
+    wrap.className = "pc-table-wrap";
+    const table = doc.createElement("table");
+    table.className = "pc-table";
+    const thead = doc.createElement("thead");
+    const headRow = doc.createElement("tr");
+    for (const col of ["Tarih", "Takipçi", "Değişim", "Takip edilen", "Değişim", ""]) {
+      const th = doc.createElement("th");
+      th.textContent = col;
+      headRow.append(th);
+    }
+    thead.append(headRow);
+    const tbody = doc.createElement("tbody");
+
+    for (let i = history.length - 1; i >= 0; i--) {
+      const entry = history[i];
+      const prev = i > 0 ? history[i - 1] : null;
+      const dFol = prev && typeof entry.followers === "number" && typeof prev.followers === "number"
+        ? entry.followers - prev.followers : null;
+      const dFing = prev && typeof entry.following === "number" && typeof prev.following === "number"
+        ? entry.following - prev.following : null;
+
+      const tr = doc.createElement("tr");
+
+      const tdDate = doc.createElement("td");
+      tdDate.setAttribute("data-label", "Tarih");
+      const dateWrap = doc.createElement("div");
+      const mainDate = doc.createElement("div");
+      mainDate.textContent = ftFormatDateTime(entry.at);
+      const agoDate = doc.createElement("div");
+      agoDate.className = "pc-date-sub";
+      agoDate.textContent = ftFormatAgo(entry.at);
+      dateWrap.append(mainDate, agoDate);
+      tdDate.append(dateWrap);
+
+      const tdFol = doc.createElement("td");
+      tdFol.setAttribute("data-label", "Takipçi");
+      tdFol.textContent = pcFormatNum(entry.followers);
+
+      const tdFolDelta = doc.createElement("td");
+      tdFolDelta.setAttribute("data-label", "Takipçi değişimi");
+      tdFolDelta.append(pcMakeDeltaBadge(doc, dFol, i === 0));
+
+      const tdFing = doc.createElement("td");
+      tdFing.setAttribute("data-label", "Takip edilen");
+      tdFing.textContent = pcFormatNum(entry.following);
+
+      const tdFingDelta = doc.createElement("td");
+      tdFingDelta.setAttribute("data-label", "Takip değişimi");
+      tdFingDelta.append(pcMakeDeltaBadge(doc, dFing, i === 0));
+
+      const tdAct = doc.createElement("td");
+      const delRowBtn = doc.createElement("button");
+      delRowBtn.type = "button";
+      delRowBtn.className = "ft-btn sm";
+      delRowBtn.textContent = "Sil";
+      delRowBtn.setAttribute("aria-label", ftFormatDateTime(entry.at) + " kaydını sil");
+      const entryIndex = i;
+      delRowBtn.addEventListener("click", async () => {
+        const updated = await deleteProfileCountEntry(ref, entryIndex);
+        await redraw(updated ? ref : null, "Kayıt silindi.");
+      });
+      tdAct.append(delRowBtn);
+
+      tr.append(tdDate, tdFol, tdFolDelta, tdFing, tdFingDelta, tdAct);
+      tbody.append(tr);
+    }
+
+    table.append(thead, tbody);
+    wrap.append(table);
+    main.append(wrap);
+  }
+
+  function showProfileCounts(tab, targetRef) {
+    if (typeof tab.__pcCleanup === "function") {
+      try {
+        tab.__pcCleanup();
+      } catch (ignored) {}
+      tab.__pcCleanup = null;
+    }
+    const shown = targetRef ? pcRenderProfile(tab, targetRef) : pcRenderDashboard(tab);
+    return shown.catch(error => reportInTab(tab, error, "Profil Sayıları açılamadı."));
+  }
+
+  function openProfileCounts(username = null) {
+    ftSyncInstagramTheme();
+    const raw = username ? String(username).trim() : "";
+    const clean = /^id:\d+$/.test(raw) ? raw : ftNormalizeUsernameInput(raw);
+    if (AUTO_START) {
+      const url = GALLERY_PAGE + "counts" + (clean ? "/" + clean : "");
+      if (!window.open(url, "_blank")) showError(window, POPUPS_BLOCKED);
+      return;
+    }
+    const tab = openLoadingTab();
+    if (!tab) return;
+    showProfileCounts(tab, clean || null);
+  }
+
   /* ---------- Start ---------- */
 
   /* The userscript runs before the page is drawn (@run-at document-start), so that a page of our
@@ -12471,6 +13459,7 @@
       });
       if (gm) registerStoryIconsMenu();
       GM_registerMenuCommand("İndirilenler", () => openDownloads(DOWNLOADS_SITE));
+      GM_registerMenuCommand("Profil Sayıları", () => openProfileCounts(null));
       GM_registerMenuCommand("Takip Takibi", () => openFollowTracker(profileOfPage()));
       GM_registerMenuCommand("Takip Takibi (T\u00fcm Profiller)", () => openFollowTracker(null));
     }
